@@ -319,8 +319,47 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     net_credit_inr = round(net_credit_pts * lot_size, 2)
     max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2) if legs else 0.0
     sl_trigger_inr = round(1.6 * net_credit_inr, 2) if legs else 0.0
-    entry_costs_inr = round(sum(nse_option_leg_cost(lg["Prem"] * lot_size, lg["Side"].lower(), lot_size) for lg in legs), 2)
+
+    brk_tot, stt_tot, exch_tot, sebi_tot, stamp_tot, gst_tot, slip_tot = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    for lg in legs:
+        pv = lg["Prem"] * lot_size
+        sd = lg["Side"].lower()
+        b = 20.0
+        st_v = pv * 0.001 if sd == "sell" else 0.0
+        ex_v = pv * 0.0003503
+        sb_v = pv * 0.000001
+        smp_v = pv * 0.00003 if sd == "buy" else 0.0
+        g_v = 0.18 * (b + ex_v + sb_v)
+        sl_v = max(0.5 * lot_size, pv * 0.0075)
+        brk_tot += b
+        stt_tot += st_v
+        exch_tot += ex_v
+        sebi_tot += sb_v
+        stamp_tot += smp_v
+        gst_tot += g_v
+        slip_tot += sl_v
+
+    entry_costs_inr = round(brk_tot + stt_tot + exch_tot + sebi_tot + stamp_tot + gst_tot + slip_tot, 2)
+    cost_breakdown = {
+        "brokerage": round(brk_tot, 2),
+        "stt": round(stt_tot, 2),
+        "exchange_txn": round(exch_tot, 2),
+        "sebi": round(sebi_tot, 2),
+        "stamp": round(stamp_tot, 2),
+        "gst": round(gst_tot, 2),
+        "slippage": round(slip_tot, 2),
+        "total": entry_costs_inr,
+    }
     est_margin_inr = round(max(max_loss_inr * 2.2, (wing * lot_size) * 2.1), 2) if legs else 0.0
+
+    if vix_now >= 22.0:
+        why_reason = f"VIX {vix_now:.2f} >= 22 (High Panic) -> Option selling blocked for safety."
+    elif "BULLISH" in regime:
+        why_reason = f"Spot {spot:,.1f} > EMA50 ({emas[50]:,.1f}) & EMA200 ({emas[200]:,.1f}), SuperTrend UP, ADX {adx_now} >= 18 -> Bull Put Spread short strike placed below 0.7σ Expected Move ({exp_lo:,.0f}) + {int(wing)}pt OTM Put hedge."
+    elif "BEARISH" in regime:
+        why_reason = f"Spot {spot:,.1f} < EMA50 ({emas[50]:,.1f}), SuperTrend DOWN, ADX {adx_now} >= 18 -> Bear Call Spread short strike placed above 0.7σ Expected Move ({exp_hi:,.0f}) + {int(wing)}pt OTM Call hedge."
+    else:
+        why_reason = f"EMA50 ({emas[50]:,.1f}) vs SuperTrend ({'UP' if st_bull else 'DOWN'}) / ADX ({adx_now}) mixed -> Range-bound Sideways Consolidation -> Iron Condor outside ±1.05σ Expected Move ({exp_lo:,.0f}–{exp_hi:,.0f}) + {int(wing)}pt OTM wings on both sides."
 
     for lg in legs:
         lg["Prem"] = round(lg["Prem"], 2)
@@ -366,6 +405,9 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         "max_loss_inr": max_loss_inr,
         "sl_trigger_inr": sl_trigger_inr,
         "entry_costs_inr": entry_costs_inr,
+        "cost_breakdown": cost_breakdown,
+        "why_reason": why_reason,
+        "wing_pts": int(wing),
         "est_margin_inr": est_margin_inr,
         "audit_6y": AUDIT_6Y_SUMMARY,
     }

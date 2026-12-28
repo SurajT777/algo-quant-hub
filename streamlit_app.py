@@ -47,7 +47,7 @@ st.set_page_config(
 )
 
 THEMES = {
-    "Apple Dark": {
+    "Obsidian Dark": {
         "mode": "dark",
         "bg": "#0b0e14",
         "mesh": "radial-gradient(at 14% 6%, rgba(10,132,255,0.14) 0px, transparent 42%), radial-gradient(at 86% 8%, rgba(48,209,88,0.09) 0px, transparent 38%)",
@@ -67,7 +67,7 @@ THEMES = {
         "amber": "#ff9f0a",
         "amber_bg": "rgba(255, 159, 10, 0.15)",
     },
-    "Apple Light": {
+    "Clean Light": {
         "mode": "light",
         "bg": "#f5f5f7",
         "mesh": "radial-gradient(at 14% 6%, rgba(0,113,227,0.09) 0px, transparent 45%), radial-gradient(at 86% 8%, rgba(22,163,74,0.07) 0px, transparent 40%)",
@@ -87,7 +87,7 @@ THEMES = {
         "amber": "#b45309",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
-    "Slate Pro": {
+    "Slate Dark": {
         "mode": "dark",
         "bg": "#11151d",
         "mesh": "radial-gradient(at 10% 5%, rgba(59,130,246,0.10) 0px, transparent 42%)",
@@ -107,7 +107,7 @@ THEMES = {
         "amber": "#f59e0b",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
-    "Cupertino Frost": {
+    "Frost Light": {
         "mode": "light",
         "bg": "#e9eff7",
         "mesh": "radial-gradient(at 15% 8%, rgba(14,165,233,0.16) 0px, transparent 45%), radial-gradient(at 88% 10%, rgba(99,102,241,0.11) 0px, transparent 42%)",
@@ -175,7 +175,7 @@ def pill_selector(label: str, options: list[str], key: str, default_idx: int = 0
 
 
 def inject_theme_css(theme_name: str) -> dict[str, str]:
-    t = THEMES.get(theme_name, THEMES["Apple Dark"])
+    t = THEMES.get(theme_name, THEMES["Obsidian Dark"])
     toolbar_rule = (
         "[data-testid='stToolbar'] { position: absolute !important; top: 6px !important; right: 14px !important; left: auto !important; width: auto !important; background: rgba(23, 28, 39, 0.88) !important; border-radius: 999px !important; padding: 2px 10px !important; } [data-testid='stToolbar'] button, [data-testid='stToolbar'] span, [data-testid='stToolbar'] svg { color: #f5f5f7 !important; fill: #f5f5f7 !important; }"
         if t["mode"] == "light"
@@ -222,12 +222,15 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 97.5vw !important;
     width: 100% !important;
-    padding: 3.1rem 1.5rem 2rem !important;
+    padding: 2.85rem 1.8rem 1.8rem !important;
     margin: 0 auto !important;
+  }}
+  [data-testid="stVerticalBlock"] {{
+    gap: 0.48rem !important;
   }}
   @media (max-width: 768px) {{
     .block-container, [data-testid="stMainBlockContainer"] {{
-      padding: 2.8rem 0.65rem 1.4rem !important;
+      padding: 2.6rem 0.65rem 1.2rem !important;
     }}
   }}
   /* Native Streamlit Pills Styling (Zero Radio Dots) */
@@ -600,6 +603,16 @@ def _render_positions_table(holdings: list[dict]) -> None:
 
 def _render_options_desk(pools: dict[str, float]) -> None:
     opt_cap = pools["options_hedged_inr"]
+    opt_df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame()
+    open_opt_cnt = int((opt_df["Status"] == "OPEN").sum()) if (not opt_df.empty and "Status" in opt_df.columns) else 0
+
+    opt_sub = pill_selector(
+        "OptSub",
+        ["Trade Setup (Signal Only)", f"Open Option Positions ({open_opt_cnt})", "Option Rules & Today's Charges"],
+        key="aq_opt_sub_pill",
+        default_idx=0,
+    )
+
     oc1, oc2, _ = st.columns([2.2, 1.3, 3.0], gap="small")
     opt_choices = list(FALLBACK_INDEX_LOTS.keys()) + POPULAR_STOCK_OPTIONS
     with oc1:
@@ -611,6 +624,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
     ind = op["indicators"]
     oi = op["oi_walls"]
     au = op["audit_6y"]
+    cb = op["cost_breakdown"]
     reg_pill = "pill-g" if "BULLISH" in op["regime"] else ("pill-r" if "BEARISH" in op["regime"] else "pill-a")
     settle_pill = "pill-g" if op["is_index"] else "pill-a"
     free_opt_margin = max(0.0, opt_cap - op["est_margin_inr"])
@@ -620,84 +634,103 @@ def _render_options_desk(pools: dict[str, float]) -> None:
     vf_q = vf.get("quota", {})
 
     render_html(
-        f'<div class="aq-ticker" style="margin-top:4px;">'
+        f'<div class="aq-ticker" style="margin-top:2px;">'
         f'<span class="aq-chip"><strong>{esc(op["symbol"])}</strong> Spot: <strong>{inr(op["spot"])}</strong> · VIX <strong>{op["vix"]:.2f}</strong></span>'
         f'<span class="aq-chip">Live Lot: <strong>{op["lot_size"]}</strong> · <span class="pill {settle_pill}">{esc(op["settlement"])}</span></span>'
         f'<span class="aq-chip">Regime: <span class="pill {reg_pill}">{esc(op["regime"])}</span></span>'
-        f'<span class="aq-chip">Strategy: <strong>{esc(op["strategy"])}</strong> · <span class="pill pill-g">0% NAKED BAN</span></span>'
-        f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span> · {esc(vf.get("reason", ""))} · FYERS Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)} (≤{vf_q.get("rpm_cap", 38)}/min)</span>'
-        f'</div>'
-        f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Net Credit ({op["dte"]}D)</div><div class="aq-kpi-val pos">{inr(op["net_credit_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty</div></div>'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hard Max Loss Cap</div><div class="aq-kpi-val neg">{inr(op["max_loss_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">SL 1.6x Trigger: {inr(op["sl_trigger_inr"])}</div></div>'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Margin &amp; NSE Fees</div><div class="aq-kpi-val">{inr(op["est_margin_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">₹20/leg + STT: {inr(op["entry_costs_inr"])}</div></div>'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">{op["dte"]}D Expected Move (1σ)</div><div class="aq-kpi-val">±{op["exp_move_pts"]:.0f} pts</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["exp_low"]:,.0f} – {op["exp_high"]:,.0f}</div></div>'
+        f'<span class="aq-chip">Setup: <strong>{esc(op["strategy"])}</strong> · <span class="pill pill-g">0% NAKED</span></span>'
+        f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span> · Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)}</span>'
         f'</div>'
     )
 
-    if op["legs"]:
-        l_rows = []
-        for lg in op["legs"]:
-            sc = "pill-r" if lg["Side"] == "SELL" else "pill-g"
-            l_rows.append(
-                f'<tr>'
-                f'<td><strong>{esc(lg["Leg"])}</strong></td>'
-                f'<td><strong>{lg["Strike"]:,.0f} {esc(lg["Kind"])}</strong></td>'
-                f'<td><span class="pill {sc}">{esc(lg["Side"])}</span></td>'
-                f'<td class="num">{lg["Qty"]}</td>'
-                f'<td class="num">{inr(lg["Prem"])}</td>'
-                f'<td class="num">{inr(lg["Value_INR"])}</td>'
-                f'<td style="color:var(--aq-muted);">{esc(lg["Role"])}</td>'
-                f'</tr>'
-            )
+    if opt_sub.startswith("Trade Setup"):
         render_html(
-            f'<div class="aq-tbl-wrap" style="margin-bottom:12px;"><table class="aq-tbl"><thead><tr>'
-            f'<th>Option Leg</th><th>Strike</th><th>Side</th><th class="num">Qty (1 Lot)</th>'
-            f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th>Hedge Role</th>'
-            f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
+            f'<div class="aq-card" style="margin-bottom:8px;border-left:3px solid var(--aq-accent);">'
+            f'<div class="aq-card-hd"><span>📋 SUGGESTED WEEKLY TRADE SETUP (SIGNAL ONLY — NOT AN OPEN POSITION)</span><span class="pill pill-n">OPEN POSITIONS: {open_opt_cnt}</span></div>'
+            f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
+            f'<strong style="color:var(--aq-text);">Kyu Yeh Strikes Chune?</strong> {esc(op["why_reason"])}'
+            f'</div></div>'
+            f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Net Credit ({op["dte"]}D)</div><div class="aq-kpi-val pos">{inr(op["net_credit_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hard Max Loss Cap</div><div class="aq-kpi-val neg">{inr(op["max_loss_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">SL 1.6x Trigger: {inr(op["sl_trigger_inr"])}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Margin &amp; Entry Fees</div><div class="aq-kpi-val">{inr(op["est_margin_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Entry Costs: {inr(op["entry_costs_inr"])}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{op["dte"]}D Expected Move (1σ)</div><div class="aq-kpi-val">±{op["exp_move_pts"]:.0f} pts</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["exp_low"]:,.0f} – {op["exp_high"]:,.0f}</div></div>'
+            f'</div>'
         )
+
+        if op["legs"]:
+            l_rows = [
+                f'<tr><td><strong>{esc(lg["Leg"])}</strong></td><td><strong>{lg["Strike"]:,.0f} {esc(lg["Kind"])}</strong></td><td><span class="pill {"pill-r" if lg["Side"]=="SELL" else "pill-g"}">{esc(lg["Side"])}</span></td><td class="num">{lg["Qty"]}</td><td class="num">{inr(lg["Prem"])}</td><td class="num">{inr(lg["Value_INR"])}</td><td style="color:var(--aq-muted);">{esc(lg["Role"])}</td></tr>'
+                for lg in op["legs"]
+            ]
+            render_html(
+                f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
+                f'<th>Suggested Option Leg (Signal)</th><th>Strike</th><th>Side</th><th class="num">Qty (1 Lot)</th>'
+                f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th>Hedge Role</th>'
+                f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
+            )
+        else:
+            render_html('<div class="aq-alert"><span>🛑 <strong>High VIX Chaos Gate Active (VIX >= 22):</strong> Option selling paused — Stay Flat.</span></div>')
+
+        ema_chips = " ".join(
+            f'<span class="aq-chip">EMA{p}: <strong class="{"pos" if op["spot"]>v else "neg"}">{v:,.2f}</strong></span>'
+            for p, v in ind["emas"].items()
+        )
+        orb_txt = f'{ind["orb_low"]:,.1f} – {ind["orb_high"]:,.1f}' if ind["orb_low"] and ind["orb_high"] else "N/A (Outside Intraday)"
+        oi_txt = (
+            f'Call Wall: <strong>{oi["call_wall"]:,.0f}</strong> · Put Wall: <strong>{oi["put_wall"]:,.0f}</strong> · Max Pain: <strong>{oi["max_pain"]:,.0f}</strong> · PCR: <strong>{oi["pcr"]}</strong>'
+            if oi["call_wall"]
+            else f'{esc(oi["source"])} (Resistance ~{op["exp_high"]:,.0f} / Support ~{op["exp_low"]:,.0f})'
+        )
+        render_html(
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">'
+            f'<div class="aq-card"><div class="aq-card-hd"><span>Chart Indicators (VPVR · VWAP · SuperTrend · 6 EMAs)</span><span class="pill pill-n">LIVE</span></div>'
+            f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">{ema_chips}</div>'
+            f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.8;">'
+            f'SuperTrend(10,1): <strong class="{"pos" if ind["supertrend"]=="BULLISH" else "neg"}">{esc(ind["supertrend"])}</strong> · ADX(14): <strong>{ind["adx14"]}</strong> · VWAP: <strong>{ind["vwap"]:,.2f}</strong><br>'
+            f'VPVR (24-bin): POC <strong>{ind["vpvr_poc"]:,.2f}</strong> · Value Area <strong>{ind["vpvr_val"]:,.2f} – {ind["vpvr_vah"]:,.2f}</strong><br>'
+            f'ORB (09:15–09:30): <strong>{orb_txt}</strong><br>'
+            f'OI Walls: {oi_txt}</div></div>'
+            f'<div class="aq-card"><div class="aq-card-hd"><span>6-Year NIFTY Hedged Audit Summary (Lot 65)</span><span class="pill pill-g">PF {au["profit_factor"]} · {au["cagr_pct"]:+.2f}% CAGR</span></div>'
+            f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.75;">'
+            f'Rule: <strong style="color:var(--aq-text);">{esc(au["rule"])}</strong> ({au["trades"]} weeks)<br>'
+            f'Win: <strong>{au["win_rate_pct"]}%</strong> · MaxDD: <strong class="neg">{au["max_dd_pct"]}%</strong> · Net: <strong class="pos">{inr(au["net_pnl_inr"])}</strong><br>'
+            f'Bullish: <strong class="pos">{inr(au["regimes"]["BULLISH"]["net"])}</strong> · Bearish: <strong class="pos">{inr(au["regimes"]["BEARISH"]["net"])}</strong> · Sideways: <strong class="pos">{inr(au["regimes"]["SIDEWAYS"]["net"])}</strong>'
+            f'</div></div></div>'
+        )
+
+    elif opt_sub.startswith("Open Option"):
+        if opt_df.empty or open_opt_cnt == 0:
+            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;"><strong>0 Active Option Positions</strong> in <code>option_paper_ledger.csv</code>. Tab <strong>Trade Setup (Signal Only)</strong> me jo dikh raha hai wo aaj ka recommended hedged setup hai, executed position nahi.</div>')
+        else:
+            render_html('<div class="aq-tbl-wrap">' + opt_df.to_html(index=False, classes="aq-tbl") + '</div>')
+
     else:
-        render_html('<div class="aq-alert"><span>🛑 <strong>High VIX Chaos Gate Active (VIX >= 22):</strong> Option selling paused — Stay Flat.</span></div>')
-
-    opt_df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame()
-    if opt_df.empty:
-        render_html('<div class="aq-card" style="margin-bottom:12px;color:var(--aq-muted);font-size:12.5px;">📋 <strong>Option Ledger (option_paper_ledger.csv):</strong> Completely isolated from Cash Stocks ledger. Ready for weekly hedged paper trades.</div>')
-
-    ema_chips = " ".join(
-        f'<span class="aq-chip">EMA{p}: <strong class="{"pos" if op["spot"]>v else "neg"}">{v:,.2f}</strong></span>'
-        for p, v in ind["emas"].items()
-    )
-    orb_txt = f'{ind["orb_low"]:,.1f} – {ind["orb_high"]:,.1f}' if ind["orb_low"] and ind["orb_high"] else "N/A (Outside Intraday)"
-    oi_txt = (
-        f'Call Wall: <strong>{oi["call_wall"]:,.0f}</strong> · Put Wall: <strong>{oi["put_wall"]:,.0f}</strong> · Max Pain: <strong>{oi["max_pain"]:,.0f}</strong> · PCR: <strong>{oi["pcr"]}</strong>'
-        if oi["call_wall"]
-        else f'{esc(oi["source"])} (Resistance ~{op["exp_high"]:,.0f} / Support ~{op["exp_low"]:,.0f})'
-    )
-    lot_preview = " · ".join(f"{esc(k)}: <strong>{op['all_lots'].get(k, '--')}</strong>" for k in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX (BSE)", "LAURUSLABS"])
-
-    render_html(
-        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">'
-        f'<div class="aq-card"><div class="aq-card-hd"><span>Chart Indicators (VPVR · VWAP · SuperTrend · 6 EMAs)</span><span class="pill pill-n">LIVE</span></div>'
-        f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">{ema_chips}</div>'
-        f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.8;">'
-        f'SuperTrend(10,1): <strong class="{"pos" if ind["supertrend"]=="BULLISH" else "neg"}">{esc(ind["supertrend"])}</strong> · ADX(14): <strong>{ind["adx14"]}</strong> · VWAP: <strong>{ind["vwap"]:,.2f}</strong><br>'
-        f'VPVR (24-bin): POC <strong>{ind["vpvr_poc"]:,.2f}</strong> · Value Area <strong>{ind["vpvr_val"]:,.2f} – {ind["vpvr_vah"]:,.2f}</strong><br>'
-        f'ORB (09:15–09:30): <strong>{orb_txt}</strong><br>'
-        f'OI Walls: {oi_txt}</div></div>'
-        f'<div class="aq-card"><div class="aq-card-hd"><span>6-Year NIFTY Hedged Backtest Audit (Lot 65)</span><span class="pill pill-g">PF {au["profit_factor"]} · {au["cagr_pct"]:+.2f}% CAGR</span></div>'
-        f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.75;">'
-        f'Rule: <strong style="color:var(--aq-text);">{esc(au["rule"])}</strong> ({au["trades"]} weeks, {au["window"]})<br>'
-        f'Win Rate: <strong>{au["win_rate_pct"]}%</strong> · MaxDD: <strong class="neg">{au["max_dd_pct"]}%</strong> · Worst Week: <strong>{inr(au["worst_week_inr"])}</strong><br>'
-        f'Gross: <strong>{inr(au["gross_pnl_inr"])}</strong> · Costs: <strong>{inr(au["costs_inr"])}</strong> · Net PnL: <strong class="pos">{inr(au["net_pnl_inr"])}</strong><br>'
-        f'Bullish: <strong class="pos">{inr(au["regimes"]["BULLISH"]["net"])}</strong> · Bearish: <strong class="pos">{inr(au["regimes"]["BEARISH"]["net"])}</strong> · Sideways: <strong class="pos">{inr(au["regimes"]["SIDEWAYS"]["net"])}</strong><br>'
-        f'<span style="font-size:11px;">Live NSE Lots (`fo_mktlots.csv`): {lot_preview}</span></div></div>'
-        '</div>'
-    )
+        lot_preview = " · ".join(f"{esc(k)}: <strong>{op['all_lots'].get(k, '--')}</strong>" for k in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX (BSE)", "LAURUSLABS"])
+        render_html(
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">'
+            '<div class="aq-card"><div class="aq-card-hd"><span>1. Option Position Entry &amp; Exit Rules (0% Naked)</span><span class="pill pill-g">RULES</span></div>'
+            '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
+            '<li><strong style="color:var(--aq-text);">Bullish (Bull Put Spread):</strong> Spot &gt; EMA50 &amp; EMA200, SuperTrend(10,1) UP, ADX &ge; 18 &rarr; Sell Put at -0.7σ + Buy 300pt lower Hedge Put.</li>'
+            '<li><strong style="color:var(--aq-text);">Bearish (Bear Call Spread):</strong> Spot &lt; EMA50, SuperTrend(10,1) DOWN, ADX &ge; 18 &rarr; Sell Call at +0.7σ + Buy 300pt higher Hedge Call.</li>'
+            '<li><strong style="color:var(--aq-text);">Sideways Consolidation (Iron Condor):</strong> Mixed EMA/ST or ADX &lt; 18 &rarr; Sell ±1.05σ PE &amp; CE + Buy 300pt OTM wings on both sides.</li>'
+            '<li><strong style="color:var(--aq-text);">Panic Filter &amp; Stop-Loss:</strong> India VIX &ge; 22 par <strong>NO TRADE</strong>. Active trades me losers par <strong>1.6× Credit SL</strong>; winners expiry par ₹0 exit brok me settle.</li>'
+            f'<li><strong style="color:var(--aq-text);">Live NSE Lots (`fo_mktlots.csv`):</strong> {lot_preview}</li></ul></div>'
+            f'<div class="aq-card"><div class="aq-card-hd"><span>2. Today\'s Exact NSE F&amp;O Charges ({esc(op["symbol"])} · {len(op["legs"])} Legs Entry)</span><span class="pill pill-a">TOTAL: {inr(cb["total"])}</span></div>'
+            f'<div class="aq-watch-row"><span>Discount Brokerage (₹20 × {len(op["legs"])} legs)</span><strong>{inr(cb["brokerage"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>STT (0.10% on Sell Option Premium)</span><strong>{inr(cb["stt"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>NSE Exchange Txn (0.03503% on Buy+Sell Prem)</span><strong>{inr(cb["exchange_txn"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>SEBI Turnover (0.0001%) + Stamp Duty (0.003% Buy)</span><strong>{inr(cb["sebi"] + cb["stamp"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>18% GST (on Brokerage + Exchange + SEBI)</span><strong>{inr(cb["gst"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>Estimated Bid-Ask Spread / Slippage</span><strong>{inr(cb["slippage"])}</strong></div>'
+            f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:8px;">Note: Worthless OTM expiry par <strong>₹0 exit brokerage</strong>; SL/early close par ₹20/closed leg + statutory lagta hai.</div>'
+            '</div></div>'
+        )
 
 
 def render_dashboard_body(theme_choice: str) -> None:
-    theme = THEMES.get(theme_choice, THEMES["Apple Dark"])
+    theme = THEMES.get(theme_choice, THEMES["Obsidian Dark"])
     pools = load_funds_pools()
 
     meta = json.loads(META_JSON.read_text(encoding="utf-8")) if META_JSON.exists() else {}
@@ -999,10 +1032,10 @@ def main() -> None:
         st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
         return
 
-    active_theme = st.session_state.get("aq_theme_pill") or "Apple Dark"
+    active_theme = st.session_state.get("aq_theme_pill") or "Obsidian Dark"
     t = inject_theme_css(active_theme)
 
-    c_brand, c_th, c_auto, c_rf = st.columns([2.6, 5.1, 0.85, 0.85], gap="small")
+    c_brand, c_th, c_auto, c_rf = st.columns([2.5, 5.2, 0.85, 0.85], gap="small")
     with c_brand:
         render_html(
             f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
