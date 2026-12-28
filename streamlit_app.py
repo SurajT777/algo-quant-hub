@@ -124,7 +124,8 @@ THEMES = {
 
 
 def render_html(raw: str) -> None:
-    clean = "\n".join(line.lstrip() for line in raw.splitlines())
+    """Strip blank lines and indentation so CommonMark never closes HTML/<style> early."""
+    clean = "\n".join(line.strip() for line in raw.splitlines() if line.strip())
     st.markdown(clean, unsafe_allow_html=True)
 
 
