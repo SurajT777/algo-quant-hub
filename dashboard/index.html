@@ -428,7 +428,7 @@
     </div>
     <div class="actions">
       <button class="btn-primary" id="btnRefresh" onclick="loadSnapshot(true)">🔄 Refresh LTP</button>
-      <button class="btn-warn" id="btnRebalPrompt" onclick="toggleConfirm(true)">⚡ Month-End Rebalance</button>
+      <button class="btn-warn" id="btnRebalPrompt" onclick="toggleConfirm(true)">🔒 Month-End Rebalance</button>
       <div class="custom-wrap">
         <button class="btn-ghost" onclick="toggleCustomize()">🎨 Themes &amp; UI</button>
         <div class="custom-popover" id="customPopover">
@@ -457,6 +457,15 @@
             <span>Rebalance Alert Reminders</span>
             <input type="checkbox" id="optAlert" checked onchange="toggleOption('alerts', this.checked)" />
           </div>
+          <div class="custom-title" style="margin-top:12px;">🔒 Rebalance Lock PIN</div>
+          <div style="display:grid; gap:6px; font-size:12px;">
+            <input type="password" id="pinCurr" placeholder="Current PIN (default 7770)" style="padding:7px 10px;border-radius:10px;border:1px solid var(--glass-border);background:var(--glass-subtle);color:var(--text);" />
+            <div style="display:flex; gap:6px;">
+              <input type="password" id="pinNext" placeholder="New PIN (4-12 chars)" style="flex:1;padding:7px 10px;border-radius:10px;border:1px solid var(--glass-border);background:var(--glass-subtle);color:var(--text);" />
+              <button class="btn-primary" style="padding:7px 12px;font-size:12px;" onclick="updateSafetyPin()">Save PIN</button>
+            </div>
+            <div id="pinMsg" style="font-size:11px;color:var(--muted);"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -483,14 +492,20 @@
     </div>
   </div>
 
-  <!-- Rebalance Confirmation Drawer -->
+  <!-- Rebalance Confirmation Drawer (PIN Safety Lock) -->
   <div class="confirm-bar" id="confirmBar">
-    <div style="font-size:13px;">
-      <strong>Confirm Live Month-End Rebalance:</strong> Fetches fresh Yahoo Finance closes for all 150 FPI stocks, sells exited holdings (28.2 bps CNC), and buys new Top-8 whole shares.
+    <div style="font-size:13px; max-width:620px;">
+      <strong>🔒 Safety Lock — Confirm Live Month-End Rebalance:</strong> Fetches fresh Yahoo Finance closes for all 150 FPI stocks, sells exited holdings (28.2 bps CNC), and buys new Top-8 whole shares.
     </div>
-    <div style="display:flex; gap:8px;">
+    <div style="display:flex; gap:9px; align-items:center; flex-wrap:wrap;">
+      <label style="font-size:12px; display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+        <input type="checkbox" id="rebalAckCheck" onchange="syncRebalUnlockState()" style="accent-color:var(--amber); width:15px; height:15px;" />
+        I intend to rebalance
+      </label>
+      <input type="password" id="rebalPinInput" placeholder="Enter PIN (default: 7770)" oninput="syncRebalUnlockState()"
+        style="padding:8px 12px; border-radius:999px; border:1px solid var(--glass-border); background:var(--glass-elevated); color:var(--text); font-size:12.5px; width:175px;" />
       <button class="btn-ghost" onclick="toggleConfirm(false)">Cancel</button>
-      <button class="btn-warn" id="btnConfirmRebal" onclick="runRebalance()">Confirm Rebalance</button>
+      <button class="btn-warn" id="btnConfirmRebal" onclick="runRebalance()" disabled>🔓 Unlock &amp; Rebalance</button>
     </div>
   </div>
 
@@ -690,8 +705,40 @@ function showBanner(msg, type) {
   b.className = 'status-banner show ' + type;
   b.textContent = msg;
 }
+function syncRebalUnlockState() {
+  const ack = document.getElementById('rebalAckCheck').checked;
+  const pin = document.getElementById('rebalPinInput').value.trim();
+  document.getElementById('btnConfirmRebal').disabled = !(ack && pin.length >= 4);
+}
 function toggleConfirm(show) {
   document.getElementById('confirmBar').className = show ? 'confirm-bar show' : 'confirm-bar';
+  if (!show) {
+    document.getElementById('rebalPinInput').value = '';
+    document.getElementById('rebalAckCheck').checked = false;
+  }
+  syncRebalUnlockState();
+}
+async function updateSafetyPin() {
+  const current_pin = document.getElementById('pinCurr').value;
+  const new_pin = document.getElementById('pinNext').value;
+  const msgEl = document.getElementById('pinMsg');
+  try {
+    const res = await fetch('/api/set_pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_pin, new_pin }),
+    });
+    const json = await res.json();
+    msgEl.style.color = json.ok ? 'var(--green)' : 'var(--red)';
+    msgEl.textContent = json.message || json.error || 'Done';
+    if (json.ok) {
+      document.getElementById('pinCurr').value = '';
+      document.getElementById('pinNext').value = '';
+    }
+  } catch (e) {
+    msgEl.style.color = 'var(--red)';
+    msgEl.textContent = e.message;
+  }
 }
 function switchTab(name, btn) {
   ['holdings', 'orders', 'history', 'funds', 'rules', 'signals', 'sectors'].forEach(t => {
@@ -959,16 +1006,26 @@ async function loadSnapshot(manual = false) {
 }
 
 async function runRebalance() {
-  toggleConfirm(false);
+  const pin = document.getElementById('rebalPinInput').value.trim();
+  const ack = document.getElementById('rebalAckCheck').checked;
+  if (!ack || pin.length < 4) {
+    showBanner('🔒 Safety Lock: Checkbox tick karein aur valid PIN enter karein.', 'err');
+    return;
+  }
   const btn = document.getElementById('btnRebalPrompt');
   const cBtn = document.getElementById('btnConfirmRebal');
   btn.disabled = true;
   cBtn.disabled = true;
-  showBanner('Running live NIFTY INDIA FPI 150 scan & rebalance (takes ~5-10s)...', 'ok');
+  showBanner('Verifying Safety PIN & running live NIFTY INDIA FPI 150 rebalance...', 'ok');
   try {
-    const res = await fetch('/api/rebalance', { method: 'POST' });
+    const res = await fetch('/api/rebalance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    });
     const json = await res.json();
-    if (!json.ok) throw new Error(json.error || 'Rebalance failed');
+    if (!json.ok) throw new Error(json.error || 'Rebalance blocked');
+    toggleConfirm(false);
     const r = json.rebalance;
     render(r.snapshot);
     showBanner(
@@ -976,10 +1033,10 @@ async function runRebalance() {
       'ok'
     );
   } catch (e) {
-    showBanner('Rebalance Error: ' + e.message, 'err');
+    showBanner('Rebalance Blocked: ' + e.message, 'err');
   } finally {
     btn.disabled = false;
-    cBtn.disabled = false;
+    syncRebalUnlockState();
   }
 }
 

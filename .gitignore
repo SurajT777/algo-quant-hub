@@ -3,3 +3,4 @@ __pycache__/
 *.parquet
 .venv/
 .env
+backtests/.rebalance_lock.json
