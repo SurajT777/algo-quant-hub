@@ -1,10 +1,9 @@
 """24/7 Cloud Read-Only Live Terminal for Streamlit Community Cloud.
 
-Dhan-inspired institutional layout + Apple 2027 clarity:
-- Google Fonts: Plus Jakarta Sans & Inter with tabular numerals
-- 5 Themes: Dhan Dark (Default), Dhan Light, Apple Dark, Apple Light, Midnight OLED
-- Dhan-style 2-column desk: Left FPI 150 Watchlist + Right Broker Workspace
-- Color-coded HTML broker tables (Positions, Orders, Closed Position, Funds, Sectors, Rules)
+Dhan-inspired institutional layout sized cleanly for 24-inch displays (responsive
+down to laptops & mobile), crisp Plus Jakarta Sans + Inter typography, 5 working
+themes (Dhan Dark/Light, Apple Dark/Light, Midnight OLED), and live 1m intraday
+quotes during NSE market hours (09:15-15:30 IST).
 """
 
 from datetime import date, datetime, timedelta
@@ -37,6 +36,7 @@ st.set_page_config(
 
 THEMES = {
     "Dhan Dark": {
+        "mode": "dark",
         "bg": "#11151d",
         "bg2": "#161b26",
         "card": "#181e29",
@@ -53,27 +53,29 @@ THEMES = {
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
     "Dhan Light": {
-        "bg": "#f5f7fa",
-        "bg2": "#eef2f6",
+        "mode": "light",
+        "bg": "#f4f6f9",
+        "bg2": "#edf1f5",
         "card": "#ffffff",
         "card_hover": "#f8fafc",
-        "border": "#e2e8f0",
+        "border": "#dce3ec",
         "text": "#0f172a",
-        "muted": "#64748b",
+        "muted": "#5b6779",
         "accent": "#0071e3",
-        "green": "#16a34a",
-        "green_bg": "rgba(22, 163, 74, 0.11)",
+        "green": "#15803d",
+        "green_bg": "rgba(22, 163, 74, 0.12)",
         "red": "#dc2626",
         "red_bg": "rgba(220, 38, 38, 0.10)",
-        "amber": "#d97706",
-        "amber_bg": "rgba(217, 119, 6, 0.12)",
+        "amber": "#b45309",
+        "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
     "Apple Dark Glass": {
-        "bg": "#0b0f19",
-        "bg2": "#111827",
-        "card": "rgba(23, 29, 44, 0.78)",
-        "card_hover": "rgba(32, 40, 60, 0.88)",
-        "border": "rgba(255, 255, 255, 0.12)",
+        "mode": "dark",
+        "bg": "#0a0e17",
+        "bg2": "#121826",
+        "card": "rgba(24, 30, 46, 0.86)",
+        "card_hover": "rgba(34, 42, 64, 0.94)",
+        "border": "rgba(255, 255, 255, 0.13)",
         "text": "#f5f5f7",
         "muted": "#98a2b3",
         "accent": "#0a84ff",
@@ -85,27 +87,29 @@ THEMES = {
         "amber_bg": "rgba(255, 159, 10, 0.15)",
     },
     "Apple Light Glass": {
-        "bg": "#f2f4f8",
-        "bg2": "#e8edf5",
-        "card": "rgba(255, 255, 255, 0.84)",
+        "mode": "light",
+        "bg": "#eef2f7",
+        "bg2": "#e5ebf3",
+        "card": "rgba(255, 255, 255, 0.92)",
         "card_hover": "#ffffff",
-        "border": "rgba(15, 23, 42, 0.09)",
+        "border": "rgba(15, 23, 42, 0.10)",
         "text": "#1d1d1f",
         "muted": "#6e6e73",
         "accent": "#0071e3",
-        "green": "#169c3d",
+        "green": "#15803d",
         "green_bg": "rgba(22, 156, 61, 0.12)",
         "red": "#d72c20",
         "red_bg": "rgba(215, 44, 32, 0.11)",
-        "amber": "#c76a00",
+        "amber": "#b45309",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
     "Midnight OLED": {
+        "mode": "dark",
         "bg": "#000000",
         "bg2": "#0a0c10",
-        "card": "#111318",
-        "card_hover": "#181b22",
-        "border": "#222631",
+        "card": "#101217",
+        "card_hover": "#181b23",
+        "border": "#222733",
         "text": "#fafafa",
         "muted": "#8e8e93",
         "accent": "#38bdf8",
@@ -120,7 +124,6 @@ THEMES = {
 
 
 def render_html(raw: str) -> None:
-    """Render HTML cleanly without 4-space markdown code-block accidental triggers."""
     clean = "\n".join(line.lstrip() for line in raw.splitlines())
     st.markdown(clean, unsafe_allow_html=True)
 
@@ -139,12 +142,18 @@ def sgn_pct(val: float) -> str:
 
 def inject_theme_css(theme_name: str) -> dict[str, str]:
     t = THEMES.get(theme_name, THEMES["Dhan Dark"])
+    grad = (
+        "radial-gradient(at 10% 5%, rgba(37,99,235,0.08) 0px, transparent 40%), radial-gradient(at 90% 5%, rgba(34,197,94,0.06) 0px, transparent 35%)"
+        if t["mode"] == "dark"
+        else "radial-gradient(at 10% 5%, rgba(0,113,227,0.07) 0px, transparent 42%), radial-gradient(at 90% 5%, rgba(22,163,74,0.05) 0px, transparent 36%)"
+    )
     css = f"""
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-<style>
+<style id="aq-dynamic-theme">
   :root {{
+    color-scheme: {t['mode']};
     --aq-bg: {t['bg']};
     --aq-bg2: {t['bg2']};
     --aq-card: {t['card']};
@@ -160,52 +169,84 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     --aq-amber: {t['amber']};
     --aq-amber-bg: {t['amber_bg']};
   }}
-  html, body, .stApp, [class*="css"] {{
+
+  html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
-    color: var(--aq-text) !important;
+    background-color: {t['bg']} !important;
+    background-image: {grad} !important;
+    color: {t['text']} !important;
   }}
-  .stApp {{
-    background-color: var(--aq-bg) !important;
-  }}
+
   [data-testid="stHeader"] {{
     background: transparent !important;
+    height: 2.2rem !important;
   }}
-  .block-container {{
-    padding-top: 1.2rem !important;
-    padding-bottom: 2rem !important;
-    max-width: 1460px !important;
+
+  /* Full 24-inch widescreen usage + responsive padding */
+  .block-container, [data-testid="stMainBlockContainer"] {{
+    max-width: 98vw !important;
+    width: 100% !important;
+    padding: 0.6rem 1.35rem 1.8rem !important;
+    margin: 0 auto !important;
   }}
-  /* Hide noisy Streamlit labels on top controls */
+  @media (max-width: 768px) {{
+    .block-container, [data-testid="stMainBlockContainer"] {{
+      padding: 0.45rem 0.65rem 1.2rem !important;
+    }}
+  }}
+
+  /* Selectbox & popover menu forced to match chosen theme */
   [data-testid="stSelectbox"] > div > div {{
-    background: var(--aq-card) !important;
-    border: 1px solid var(--aq-border) !important;
+    background-color: {t['card']} !important;
+    border: 1px solid {t['border']} !important;
     border-radius: 10px !important;
-    color: var(--aq-text) !important;
+    color: {t['text']} !important;
     font-size: 13px !important;
   }}
+  [data-testid="stSelectbox"] svg {{
+    fill: {t['text']} !important;
+  }}
+  [data-baseweb="popover"], ul[role="listbox"] {{
+    background-color: {t['card']} !important;
+    border: 1px solid {t['border']} !important;
+    color: {t['text']} !important;
+  }}
+  li[role="option"] {{
+    color: {t['text']} !important;
+    background-color: {t['card']} !important;
+  }}
+  li[role="option"]:hover {{
+    background-color: {t['card_hover']} !important;
+  }}
+
   [data-testid="stButton"] > button {{
-    background: var(--aq-card) !important;
-    border: 1px solid var(--aq-border) !important;
-    color: var(--aq-text) !important;
+    background-color: {t['card']} !important;
+    border: 1px solid {t['border']} !important;
+    color: {t['text']} !important;
     border-radius: 10px !important;
     font-weight: 600 !important;
     font-size: 13px !important;
-    padding: 0.45rem 0.9rem !important;
+    padding: 0.46rem 0.9rem !important;
   }}
   [data-testid="stButton"] > button:hover {{
-    border-color: var(--aq-accent) !important;
-    background: var(--aq-hover) !important;
+    border-color: {t['accent']} !important;
+    background-color: {t['card_hover']} !important;
   }}
-  /* Tabs styled like Dhan top broker strip */
+  [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] span {{
+    color: {t['text']} !important;
+    font-size: 12.5px !important;
+  }}
+
+  /* Broker Tabs */
   .stTabs [data-baseweb="tab-list"] {{
     background: transparent !important;
-    border-bottom: 1px solid var(--aq-border) !important;
+    border-bottom: 1px solid {t['border']} !important;
     gap: 18px !important;
-    padding-bottom: 0 !important;
+    flex-wrap: wrap !important;
   }}
   .stTabs [data-baseweb="tab"] {{
     background: transparent !important;
-    color: var(--aq-muted) !important;
+    color: {t['muted']} !important;
     font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important;
     font-weight: 600 !important;
     font-size: 13.5px !important;
@@ -213,118 +254,160 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     border-radius: 0 !important;
   }}
   .stTabs [aria-selected="true"] {{
-    color: var(--aq-text) !important;
-    border-bottom: 2px solid var(--aq-accent) !important;
+    color: {t['text']} !important;
+    border-bottom: 2px solid {t['accent']} !important;
   }}
-  /* Custom Dhan-style components */
+
+  /* Custom Dhan-style UI Blocks */
   .aq-topbar {{
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 14px;
+    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 14px;
     padding: 12px 18px; margin-bottom: 10px;
   }}
   .aq-brand {{ display: flex; align-items: center; gap: 12px; }}
   .aq-logo {{
     width: 34px; height: 34px; border-radius: 9px;
-    background: linear-gradient(135deg, var(--aq-green), var(--aq-accent));
+    background: linear-gradient(135deg, {t['green']}, {t['accent']});
     display: flex; align-items: center; justify-content: center;
     color: #fff; font-weight: 800; font-size: 14px; font-family: 'Plus Jakarta Sans', sans-serif;
   }}
-  .aq-title {{ font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; }}
-  .aq-sub {{ font-size: 11.5px; color: var(--aq-muted); margin-top: 1px; }}
+  .aq-title {{ font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; color: {t['text']}; }}
+  .aq-sub {{ font-size: 11.5px; color: {t['muted']}; margin-top: 1px; }}
+
   .aq-ticker {{
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-    background: var(--aq-bg2); border: 1px solid var(--aq-border); border-radius: 10px;
-    padding: 8px 14px; margin-bottom: 12px; font-size: 12px; font-variant-numeric: tabular-nums;
+    background: {t['bg2']}; border: 1px solid {t['border']}; border-radius: 10px;
+    padding: 8px 14px; margin-bottom: 10px; font-size: 12px; font-variant-numeric: tabular-nums;
   }}
   .aq-chip {{
-    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
-    border-radius: 6px; font-weight: 600; font-size: 11.5px;
-    border: 1px solid var(--aq-border); background: var(--aq-card);
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 7px; font-weight: 600; font-size: 11.5px;
+    border: 1px solid {t['border']}; background: {t['card']}; color: {t['text']};
   }}
   .aq-alert {{
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
-    background: var(--aq-amber-bg); border: 1px solid rgba(245,158,11,0.35); border-left: 3px solid var(--aq-amber);
-    border-radius: 10px; padding: 9px 14px; margin-bottom: 12px; font-size: 12.5px;
+    background: {t['amber_bg']}; border: 1px solid rgba(245,158,11,0.35); border-left: 3px solid {t['amber']};
+    border-radius: 10px; padding: 9px 14px; margin-bottom: 12px; font-size: 12.5px; color: {t['text']};
   }}
+
   .aq-kpi-grid {{
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
   }}
-  @media (max-width: 980px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @media (max-width: 1100px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
+  @media (max-width: 680px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+
   .aq-kpi {{
-    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 12px;
-    padding: 13px 15px;
+    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; padding: 13px 15px;
   }}
-  .aq-kpi-lbl {{ font-size: 11px; color: var(--aq-muted); font-weight: 500; }}
+  .aq-kpi-lbl {{ font-size: 11px; color: {t['muted']}; font-weight: 500; }}
   .aq-kpi-val {{
-    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-    font-size: 20px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif; color: {t['text']};
+    font-size: 21px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
   }}
   .aq-kpi-sub {{ font-size: 11.5px; margin-top: 3px; font-variant-numeric: tabular-nums; }}
+
   .aq-card {{
-    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 12px; padding: 14px 16px;
+    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; padding: 14px 16px; color: {t['text']};
   }}
   .aq-card-hd {{
-    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; font-weight: 700;
+    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; font-weight: 700; color: {t['text']};
     margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
   }}
   .aq-watch-row {{
     display: flex; justify-content: space-between; align-items: center;
-    padding: 8px 6px; border-bottom: 1px solid var(--aq-border); font-size: 12px;
-    font-variant-numeric: tabular-nums;
+    padding: 8px 6px; border-bottom: 1px solid {t['border']}; font-size: 12px; font-variant-numeric: tabular-nums;
   }}
   .aq-watch-row:last-child {{ border-bottom: none; }}
-  .aq-tbl-wrap {{ overflow-x: auto; background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 12px; }}
-  table.aq-tbl {{ width: 100%; border-collapse: collapse; font-size: 12.2px; font-variant-numeric: tabular-nums; }}
+
+  .aq-tbl-wrap {{ overflow-x: auto; background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; }}
+  table.aq-tbl {{ width: 100%; border-collapse: collapse; font-size: 12.2px; font-variant-numeric: tabular-nums; color: {t['text']}; }}
   table.aq-tbl th {{
     text-align: left; padding: 10px 11px; font-size: 11px; font-weight: 600;
-    color: var(--aq-muted); border-bottom: 1px solid var(--aq-border); white-space: nowrap;
-    background: var(--aq-bg2);
+    color: {t['muted']}; border-bottom: 1px solid {t['border']}; white-space: nowrap; background: {t['bg2']};
   }}
   table.aq-tbl td {{
-    padding: 10px 11px; border-bottom: 1px solid var(--aq-border); white-space: nowrap;
+    padding: 10px 11px; border-bottom: 1px solid {t['border']}; white-space: nowrap; color: {t['text']};
   }}
-  table.aq-tbl tr:hover td {{ background: var(--aq-hover); }}
+  table.aq-tbl tr:hover td {{ background: {t['card_hover']}; }}
   table.aq-tbl th.num, table.aq-tbl td.num {{ text-align: right; }}
-  .pos {{ color: var(--aq-green) !important; font-weight: 600; }}
-  .neg {{ color: var(--aq-red) !important; font-weight: 600; }}
-  .pill {{
-    display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 10.5px; font-weight: 700;
-  }}
-  .pill-g {{ background: var(--aq-green-bg); color: var(--aq-green); }}
-  .pill-r {{ background: var(--aq-red-bg); color: var(--aq-red); }}
-  .pill-a {{ background: var(--aq-amber-bg); color: var(--aq-amber); }}
-  .pill-n {{ background: var(--aq-bg2); color: var(--aq-muted); border: 1px solid var(--aq-border); }}
-  .aq-sec-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }}
+
+  .pos {{ color: {t['green']} !important; font-weight: 600; }}
+  .neg {{ color: {t['red']} !important; font-weight: 600; }}
+  .pill {{ display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 10.5px; font-weight: 700; }}
+  .pill-g {{ background: {t['green_bg']}; color: {t['green']}; }}
+  .pill-r {{ background: {t['red_bg']}; color: {t['red']}; }}
+  .pill-a {{ background: {t['amber_bg']}; color: {t['amber']}; }}
+  .pill-n {{ background: {t['bg2']}; color: {t['muted']}; border: 1px solid {t['border']}; }}
+
+  .aq-sec-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }}
   .aq-sec-card {{
-    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 10px; padding: 11px 13px;
+    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 11px 13px; color: {t['text']};
   }}
-  .aq-sec-card.lead {{ border-color: rgba(34,197,94,0.4); background: var(--aq-green-bg); }}
-  .aq-sec-card.lag {{ border-color: rgba(239,68,68,0.28); background: var(--aq-red-bg); }}
+  .aq-sec-card.lead {{ border-color: rgba(34,197,94,0.45); background: {t['green_bg']}; }}
+  .aq-sec-card.lag {{ border-color: rgba(239,68,68,0.32); background: {t['red_bg']}; }}
 </style>
 """
     render_html(css)
     return t
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_live_market(symbols: tuple[str, ...]) -> dict[str, tuple[str, float, float]]:
-    tickers = [f"{s}.NS" for s in symbols] + ["^NSEI", "BZ=F", "^INDIAVIX"]
-    raw = yf.download(tickers, period="18mo", interval="1d", progress=False, auto_adjust=True)["Close"]
-    if isinstance(raw, pd.Series):
-        raw = raw.to_frame(name=tickers[0])
-    raw.index = pd.to_datetime(raw.index).tz_localize(None)
-    nifty_s = raw["^NSEI"].dropna()
-    as_of = nifty_s.index[-1].strftime("%Y-%m-%d")
-    out = {}
-    for sym in list(symbols) + ["^NSEI", "BZ=F", "^INDIAVIX"]:
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
+    """Fetch 15mo daily closes (EMA200 + Prev Close) + 2d 1m intraday overlay for live market LTPs."""
+    all_syms = list(dict.fromkeys(list(symbols) + ["^NSEI", "BZ=F", "^INDIAVIX"]))
+    tickers = [s if (s.startswith("^") or "=" in s) else f"{s}.NS" for s in all_syms]
+
+    raw_d = yf.download(tickers, period="15mo", interval="1d", progress=False, auto_adjust=True)["Close"]
+    if isinstance(raw_d, pd.Series):
+        raw_d = raw_d.to_frame(name=tickers[0])
+    raw_d.index = pd.to_datetime(raw_d.index).tz_localize(None)
+
+    # Fresh 1m intraday bars for live NSE market hours (falls back safely when closed)
+    raw_1m = pd.DataFrame()
+    try:
+        dl_1m = yf.download(tickers, period="2d", interval="1m", progress=False, auto_adjust=True)["Close"]
+        raw_1m = dl_1m.to_frame(name=tickers[0]) if isinstance(dl_1m, pd.Series) else dl_1m
+        if not raw_1m.empty:
+            raw_1m.index = pd.to_datetime(raw_1m.index).tz_localize(None)
+    except Exception:
+        raw_1m = pd.DataFrame()
+
+    nifty_d = raw_d["^NSEI"].dropna()
+    as_of_d = nifty_d.index[-1]
+    as_of = as_of_d.strftime("%Y-%m-%d")
+    feed_note = f"EOD {as_of}"
+
+    if not raw_1m.empty and "^NSEI" in raw_1m.columns and not raw_1m["^NSEI"].dropna().empty:
+        last_1m_ts = raw_1m["^NSEI"].dropna().index[-1]
+        if last_1m_ts.date() >= as_of_d.date():
+            as_of = last_1m_ts.strftime("%Y-%m-%d")
+            feed_note = f"Intraday {last_1m_ts.strftime('%d-%b %H:%M')}"
+
+    out: dict[str, tuple[str, float, float, float, float]] = {}
+    for sym in all_syms:
         col = sym if (sym.startswith("^") or "=" in sym) else f"{sym}.NS"
-        if col not in raw.columns or raw[col].dropna().empty:
-            out[sym] = (as_of, float("nan"), float("nan"))
+        if col not in raw_d.columns or raw_d[col].dropna().empty:
+            out[sym] = (as_of, float("nan"), float("nan"), float("nan"), 0.0)
             continue
-        ser = raw[col].dropna()
-        out[sym] = (ser.index[-1].strftime("%Y-%m-%d"), float(ser.iloc[-1]), float(ser.ewm(span=200, adjust=False).mean().iloc[-1]))
-    out["^NSEI"] = (as_of, out["^NSEI"][1], out["^NSEI"][2])
-    return out
+
+        ser = raw_d[col].dropna()
+        ltp = float(ser.iloc[-1])
+        prev_close = float(ser.iloc[-2]) if len(ser) >= 2 else ltp
+        ema200 = float(ser.ewm(span=200, adjust=False).mean().iloc[-1])
+
+        if not raw_1m.empty and col in raw_1m.columns and not raw_1m[col].dropna().empty:
+            s1m = raw_1m[col].dropna()
+            if s1m.index[-1].date() >= ser.index[-1].date():
+                ltp = float(s1m.iloc[-1])
+                if s1m.index[-1].date() > ser.index[-1].date():
+                    prev_close = float(ser.iloc[-1])
+                else:
+                    prev_close = float(ser.iloc[-2]) if len(ser) >= 2 else ltp
+
+        day_chg_pct = ((ltp / prev_close) - 1.0) * 100.0 if prev_close > 0 else 0.0
+        out[sym] = (as_of, ltp, prev_close, ema200, day_chg_pct)
+
+    return out, feed_note
 
 
 def next_month_end_info(as_of_str: str) -> tuple[str, int]:
@@ -348,7 +431,7 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
     pts_p = nav_df["Port_Ret_Pct"].astype(float).tolist()
     pts_n = nav_df["NIFTY_Ret_Pct"].astype(float).tolist()
     dates = [str(d)[5:10] for d in nav_df["Date"].tolist()]
-    W, H, pL, pR, pT, pB = 720, 175, 48, 22, 16, 26
+    W, H, pL, pR, pT, pB = 900, 195, 52, 24, 16, 26
     vals = pts_p + pts_n + [0.0]
     min_y, max_y = min(vals), max(vals)
     if max_y - min_y < 0.5:
@@ -363,44 +446,40 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
 
     path_p = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_p))
     path_n = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_n))
-    dots_p = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="4" fill="{theme["green"]}" />' for i, v in enumerate(pts_p))
-    dots_n = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="3" fill="{theme["muted"]}" />' for i, v in enumerate(pts_n))
-    lbls_x = "".join(f'<text x="{xpos(i):.1f}" y="{H-6}" fill="{theme["muted"]}" font-size="10.5" text-anchor="middle">{esc(d)}</text>' for i, d in enumerate(dates))
+    dots_p = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="4.2" fill="{theme["green"]}" />' for i, v in enumerate(pts_p))
+    dots_n = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="3.2" fill="{theme["muted"]}" />' for i, v in enumerate(pts_n))
+    lbls_x = "".join(f'<text x="{xpos(i):.1f}" y="{H-6}" fill="{theme["muted"]}" font-size="11" text-anchor="middle">{esc(d)}</text>' for i, d in enumerate(dates))
     y0 = ypos(0.0)
     return (
-        f'<svg viewBox="0 0 {W} {H}" width="100%" height="175" style="display:block;">'
+        f'<svg viewBox="0 0 {W} {H}" width="100%" height="195" style="display:block;">'
         f'<line x1="{pL}" y1="{y0:.1f}" x2="{W-pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1" />'
-        f'<text x="{pL-6}" y="{ypos(max_y)+4:.1f}" fill="{theme["muted"]}" font-size="10.5" text-anchor="end">{max_y:+.2f}%</text>'
-        f'<text x="{pL-6}" y="{ypos(min_y)+4:.1f}" fill="{theme["muted"]}" font-size="10.5" text-anchor="end">{min_y:+.2f}%</text>'
+        f'<text x="{pL-6}" y="{ypos(max_y)+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{max_y:+.2f}%</text>'
+        f'<text x="{pL-6}" y="{ypos(min_y)+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{min_y:+.2f}%</text>'
         f'<path d="{path_n}" fill="none" stroke="{theme["muted"]}" stroke-width="2" stroke-dasharray="4 3" />'
         f'<path d="{path_p}" fill="none" stroke="{theme["green"]}" stroke-width="2.6" />'
         f'{dots_n}{dots_p}{lbls_x}</svg>'
     )
 
 
-def main() -> None:
-    if not LEDGER_CSV.exists():
-        st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
-        return
-
-    c_sp1, c_th, c_rf = st.columns([5.2, 1.8, 1.1])
-    with c_th:
-        theme_choice = st.selectbox("Theme", list(THEMES.keys()), index=0, label_visibility="collapsed")
-    with c_rf:
-        if st.button("🔄 Refresh LTP", use_container_width=True):
-            st.cache_data.clear()
-
+def render_dashboard_body(theme_choice: str) -> None:
     theme = inject_theme_css(theme_choice)
 
     meta = json.loads(META_JSON.read_text(encoding="utf-8")) if META_JSON.exists() else {}
     ledger_df = pd.read_csv(LEDGER_CSV)
     open_df = ledger_df[ledger_df["Status"] == "OPEN"].copy()
+    ob_df = pd.read_csv(ORDER_BOOK_CSV) if ORDER_BOOK_CSV.exists() else pd.DataFrame()
+    sig_df = pd.read_csv(SIGNAL_CSV) if SIGNAL_CSV.exists() else pd.DataFrame()
+    sec_df = pd.read_csv(SECTOR_CSV) if SECTOR_CSV.exists() else pd.DataFrame()
+    hist_df = pd.read_csv(HISTORY_CSV) if HISTORY_CSV.exists() else pd.DataFrame()
+    nav_df = pd.read_csv(NAV_CSV) if NAV_CSV.exists() else pd.DataFrame()
 
-    syms = tuple(open_df["Symbol"].tolist())
-    prices = fetch_live_market(syms)
-    as_of, nifty_now, nifty_e200 = prices["^NSEI"]
-    _, brent_now, _ = prices["BZ=F"]
-    _, vix_now, _ = prices["^INDIAVIX"]
+    watch_syms = sig_df.head(12)["Symbol"].tolist() if not sig_df.empty else []
+    fetch_syms = tuple(dict.fromkeys(open_df["Symbol"].tolist() + watch_syms))
+    prices, feed_note = fetch_live_market(fetch_syms)
+
+    as_of, nifty_now, _, nifty_e200, nifty_day_pct = prices["^NSEI"]
+    _, brent_now, _, _, _ = prices["BZ=F"]
+    _, vix_now, _, _, _ = prices["^INDIAVIX"]
     rebal_dt, days_left = next_month_end_info(as_of)
 
     last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
@@ -409,39 +488,37 @@ def main() -> None:
     start_cap = float(meta.get("starting_capital", 200000.0))
     unalloc_cash = float(meta.get("unallocated_cash_inr", 0.0))
 
-    ob_df = pd.read_csv(ORDER_BOOK_CSV) if ORDER_BOOK_CSV.exists() else pd.DataFrame()
-    sig_df = pd.read_csv(SIGNAL_CSV) if SIGNAL_CSV.exists() else pd.DataFrame()
-    sec_df = pd.read_csv(SECTOR_CSV) if SECTOR_CSV.exists() else pd.DataFrame()
-    hist_df = pd.read_csv(HISTORY_CSV) if HISTORY_CSV.exists() else pd.DataFrame()
-    nav_df = pd.read_csv(NAV_CSV) if NAV_CSV.exists() else pd.DataFrame()
-
     reason_map = {}
     if not ob_df.empty:
         b_ob = ob_df[ob_df["Side"] == "BUY"]
         reason_map = dict(zip(b_ob["Symbol"], b_ob["Reason"]))
 
     holdings = []
-    tot_stock, tot_idle, tot_cost = 0.0, unalloc_cash, 0.0
+    tot_stock, tot_idle, tot_cost, tot_day_pnl = 0.0, unalloc_cash, 0.0, 0.0
     for _, r in open_df.iterrows():
         sym = r["Symbol"]
-        _, ltp, ema200 = prices[sym]
+        _, ltp, prev_c, ema200, day_pct = prices[sym]
         qty = int(r["Qty"])
         idle = float(r["Idle_Cash_INR"])
         alloc = float(r["Slot_Alloc_INR"])
         val = qty * ltp
         pnl = (val + idle) - alloc
         pnl_pct = (pnl / alloc) * 100.0 if alloc > 0 else 0.0
+        day_rs = qty * (ltp - prev_c)
         dist_e200 = ((ltp / ema200) - 1.0) * 100.0 if ema200 and not math.isnan(ema200) else 0.0
         health = "BELOW EMA200" if dist_e200 < 0 else ("WATCH" if dist_e200 < 3.0 else "HEALTHY")
         tot_stock += val
         tot_idle += idle
         tot_cost += float(r["Entry_Charges_INR"])
+        tot_day_pnl += day_rs
         holdings.append({
             "Symbol": sym,
             "Industry": str(r.get("Industry", "")),
             "Qty": qty,
             "Entry": float(r["Entry_Price"]),
             "LTP": ltp,
+            "Day_Pct": day_pct,
+            "Day_Rs": day_rs,
             "PnL": pnl,
             "PnL_Pct": pnl_pct,
             "Dist_E200": dist_e200,
@@ -456,27 +533,18 @@ def main() -> None:
     alpha = port_ret - nifty_ret
     regime = "RISK-ON" if nifty_now > nifty_e200 else "RISK-OFF"
 
-    # Top Dhan-style Header Card
-    with c_sp1:
-        render_html(
-            f'<div class="aq-topbar" style="margin-bottom:0;">'
-            f'<div class="aq-brand">'
-            f'<div class="aq-logo">AQ</div>'
-            f'<div><div class="aq-title">Algo Quant Terminal · Smart Money FPI 150</div>'
-            f'<div class="aq-sub">As Of {esc(as_of)} · Last Rebalance: {esc(last_rebal)} · Cloud Live View (24/7)</div></div>'
-            f'</div>'
-            f'<span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span>'
-            f'</div>'
-        )
-
     # Ticker Strip
     brent_cls = "pill-r" if (not math.isnan(brent_now) and brent_now > 95) else "pill-g"
     vix_cls = "pill-a" if (not math.isnan(vix_now) and vix_now > 18) else "pill-g"
     brent_txt = f"${brent_now:.2f}" if not math.isnan(brent_now) else "--"
     vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
+    day_nav_pct = (tot_day_pnl / max(1.0, nav - tot_day_pnl)) * 100.0
+
     render_html(
         f'<div class="aq-ticker">'
-        f'<span class="aq-chip">NIFTY 50: <strong>{nifty_now:,.2f}</strong> <span class="{"pos" if nifty_ret>=0 else "neg"}">{sgn_pct(nifty_ret)}</span> &nbsp;<span style="color:var(--aq-muted)">EMA200 {nifty_e200:,.2f}</span></span>'
+        f'<span class="aq-chip">FEED: <strong>{esc(feed_note)}</strong> · <span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span></span>'
+        f'<span class="aq-chip">NIFTY 50: <strong>{nifty_now:,.2f}</strong> <span class="{"pos" if nifty_day_pct>=0 else "neg"}">Day {sgn_pct(nifty_day_pct)}</span> &nbsp;<span style="color:var(--aq-muted)">(vs Entry {sgn_pct(nifty_ret)})</span></span>'
+        f'<span class="aq-chip">Today\'s MTM: <span class="{"pos" if tot_day_pnl>=0 else "neg"}">{tot_day_pnl:+,.2f} ({sgn_pct(day_nav_pct)})</span></span>'
         f'<span class="aq-chip">Brent Crude: <strong>{brent_txt}</strong> <span class="pill {brent_cls}">{"RISK" if brent_cls=="pill-r" else "SAFE"}</span></span>'
         f'<span class="aq-chip">India VIX: <strong>{vix_txt}</strong> <span class="pill {vix_cls}">{"HIGH" if vix_cls=="pill-a" else "CALM"}</span></span>'
         f'<span class="aq-chip">Next Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{days_left}d left</span></span>'
@@ -491,37 +559,36 @@ def main() -> None:
         )
         render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">REMINDER</span></div>')
 
-    # 5 Crisp KPI Cards
+    # 5 KPI Cards
     pnl_cls = "pos" if nav_pnl >= 0 else "neg"
     alp_cls = "pos" if alpha >= 0 else "neg"
     render_html(
         f'<div class="aq-kpi-grid">'
         f'<div class="aq-kpi"><div class="aq-kpi-lbl">Portfolio NAV (₹2L Base)</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {pnl_cls}">{nav_pnl:+,.2f} ({sgn_pct(port_ret)})</div></div>'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Portfolio Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)}</div></div>'
-        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Current Value (Equity)</div><div class="aq-kpi-val">{inr(tot_stock)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Idle Cash: {inr(tot_idle)}</div></div>'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Portfolio Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)} since {esc(last_rebal)}</div></div>'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Deployed Equity</div><div class="aq-kpi-val">{inr(tot_stock)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Idle Cash: {inr(tot_idle)}</div></div>'
         f'<div class="aq-kpi"><div class="aq-kpi-lbl">CNC Friction Paid</div><div class="aq-kpi-val">{inr(tot_cost)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">28.2 bps Round-Trip NSE CNC</div></div>'
         f'<div class="aq-kpi"><div class="aq-kpi-lbl">Active Positions</div><div class="aq-kpi-val">{len(holdings)} / 8</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Max 2 / Leading Sector</div></div>'
         f'</div>'
     )
 
-    # Dhan-style 2-Column Desk: Left Watchlist + Right Workspace
-    col_watch, col_main = st.columns([1.15, 3.25], gap="medium")
+    # 24-inch friendly proportion: compact watchlist + wide broker workspace (stacks automatically on mobile)
+    col_watch, col_main = st.columns([1.0, 4.1], gap="small")
 
     with col_watch:
         watch_rows_html = []
         if not sig_df.empty:
             for _, sr in sig_df.head(12).iterrows():
-                s_sym = esc(sr["Symbol"])
-                s_ind = esc(sr["Industry"])[:22]
-                s_px = float(sr["Close"])
-                s_ret = float(sr["Ret_126d_Pct"])
+                s_sym = str(sr["Symbol"])
+                s_ind = esc(sr["Industry"])[:20]
+                _, s_ltp, _, _, s_day = prices.get(s_sym, (as_of, float(sr["Close"]), float(sr["Close"]), 0.0, 0.0))
                 s_sig = str(sr["Signal"])
-                s_cls = "pos" if s_ret >= 0 else "neg"
-                pill = '<span class="pill pill-g">HOLD/BUY</span>' if s_sig.startswith("BUY") else '<span class="pill pill-n">RADAR</span>'
+                s_cls = "pos" if s_day >= 0 else "neg"
+                pill = '<span class="pill pill-g">HOLD</span>' if s_sig.startswith("BUY") else '<span class="pill pill-n">RADAR</span>'
                 watch_rows_html.append(
                     f'<div class="aq-watch-row">'
-                    f'<div><strong>{s_sym}</strong> {pill}<div style="font-size:10.5px;color:var(--aq-muted);">{s_ind}</div></div>'
-                    f'<div style="text-align:right;"><div>{inr(s_px)}</div><div class="{s_cls}" style="font-size:11px;">126D {sgn_pct(s_ret)}</div></div>'
+                    f'<div><strong>{esc(s_sym)}</strong> {pill}<div style="font-size:10.5px;color:var(--aq-muted);">{s_ind}</div></div>'
+                    f'<div style="text-align:right;"><div>{inr(s_ltp)}</div><div class="{s_cls}" style="font-size:11px;">Day {sgn_pct(s_day)}</div></div>'
                     f'</div>'
                 )
         else:
@@ -529,7 +596,7 @@ def main() -> None:
 
         render_html(
             f'<div class="aq-card">'
-            f'<div class="aq-card-hd"><span>FPI 150 Watchlist</span><span class="pill pill-n">TOP 12</span></div>'
+            f'<div class="aq-card-hd"><span>FPI 150 Live Watchlist</span><span class="pill pill-n">TOP 12</span></div>'
             f'{"".join(watch_rows_html)}'
             f'</div>'
         )
@@ -552,6 +619,7 @@ def main() -> None:
                 trs = []
                 for h in holdings:
                     p_cls = "pos" if h["PnL"] >= 0 else "neg"
+                    d_cls = "pos" if h["Day_Pct"] >= 0 else "neg"
                     e_cls = "pos" if h["Dist_E200"] >= 0 else "neg"
                     hp_cls = "pill-g" if h["Health"] == "HEALTHY" else ("pill-a" if h["Health"] == "WATCH" else "pill-r")
                     trs.append(
@@ -563,6 +631,7 @@ def main() -> None:
                         f'<td class="num"><strong>{h["Qty"]}</strong></td>'
                         f'<td class="num">{inr(h["Entry"])}</td>'
                         f'<td class="num">{inr(h["LTP"])}</td>'
+                        f'<td class="num {d_cls}">{sgn_pct(h["Day_Pct"])}</td>'
                         f'<td class="num {p_cls}">{h["PnL"]:+,.2f}</td>'
                         f'<td class="num {p_cls}">{sgn_pct(h["PnL_Pct"])}</td>'
                         f'<td class="num {e_cls}">{sgn_pct(h["Dist_E200"])}</td>'
@@ -574,8 +643,9 @@ def main() -> None:
                 render_html(
                     f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
                     f'<th>Symbol</th><th>Exch</th><th>Side</th><th>Prod</th><th class="num">Net Qty</th>'
-                    f'<th class="num">Avg Price</th><th class="num">Last (LTP)</th><th class="num">Unrealized PnL</th>'
-                    f'<th class="num">Net %</th><th class="num">vs EMA200</th><th>Health</th><th class="num">Value</th><th>Selection Basis / Reason</th>'
+                    f'<th class="num">Avg Price</th><th class="num">LTP</th><th class="num">Day %</th>'
+                    f'<th class="num">Unrealized PnL</th><th class="num">Net %</th><th class="num">vs EMA200</th>'
+                    f'<th>Health</th><th class="num">Value</th><th>Selection Basis / Reason</th>'
                     f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
                 )
 
@@ -675,7 +745,7 @@ def main() -> None:
 
         with t_rul:
             render_html(
-                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">'
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">'
                 '<div class="aq-card"><div class="aq-card-hd"><span>1. Stock Selection Basis (Why We Buy)</span><span class="pill pill-g">ENTRY RULE</span></div>'
                 '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
                 '<li><strong style="color:var(--aq-text);">Smart Money Universe:</strong> Sirf <strong>NIFTY INDIA FPI 150</strong> (148 stocks) + &ge; 252 trading days listing age.</li>'
@@ -691,6 +761,41 @@ def main() -> None:
                 '<li><strong style="color:var(--aq-text);">Costs &amp; Stress Proof:</strong> 28.2 bps NSE CNC + 20% STCG; 5Y post-tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>.</li></ul></div>'
                 '</div>'
             )
+
+
+def main() -> None:
+    if not LEDGER_CSV.exists():
+        st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
+        return
+
+    c_brand, c_th, c_auto, c_rf = st.columns([5.8, 1.5, 1.1, 1.0], gap="small")
+    with c_th:
+        theme_choice = st.selectbox("Theme", list(THEMES.keys()), index=0, label_visibility="collapsed")
+    with c_auto:
+        auto_live = st.checkbox("Live 60s", value=True, help="Auto-refresh intraday prices every 60 seconds during live market")
+    with c_rf:
+        if st.button("🔄 Refresh LTP", use_container_width=True):
+            st.cache_data.clear()
+
+    # Render top brand header right inside c_brand using chosen theme
+    t = THEMES.get(theme_choice, THEMES["Dhan Dark"])
+    with c_brand:
+        render_html(
+            f'<div style="display:flex;align-items:center;gap:12px;padding:4px 2px;">'
+            f'<div style="width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:14px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
+            f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal · Smart Money FPI 150</div>'
+            f'<div style="font-size:11.5px;color:{t["muted"]};">24/7 Cloud MTM · Live 1m Intraday + 24" Widescreen Responsive</div></div>'
+            f'</div>'
+        )
+
+    if auto_live and hasattr(st, "fragment"):
+        @st.fragment(run_every=60)
+        def _live_frag() -> None:
+            render_dashboard_body(theme_choice)
+
+        _live_frag()
+    else:
+        render_dashboard_body(theme_choice)
 
 
 if __name__ == "__main__":
