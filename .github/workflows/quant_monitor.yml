@@ -1,0 +1,56 @@
+name: 24x7 Algo Quant Cloud Guardian
+
+on:
+  schedule:
+    # Runs every 30 min Mon-Fri 09:15-15:45 IST (03:45-10:15 UTC)
+    - cron: "45 3 * * 1-5"
+    - cron: "15,45 4-9 * * 1-5"
+    - cron: "15 10 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      auto_rebalance_on_due:
+        description: "Run FPI 150 Cash Rebalance if today is Month-End 15:25+ IST"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  guardian:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run 24/7 SL Watcher & NAV Sync
+        env:
+          FYERS_CLIENT_ID: ${{ secrets.FYERS_CLIENT_ID }}
+          FYERS_ACCESS_TOKEN: ${{ secrets.FYERS_ACCESS_TOKEN }}
+          FYERS_TOTP_KEY: ${{ secrets.FYERS_TOTP_KEY }}
+        run: |
+          if [ "${{ github.event.inputs.auto_rebalance_on_due }}" = "true" ]; then
+            python backtests/cloud_guardian.py --rebalance-on-due
+          else
+            python backtests/cloud_guardian.py
+          fi
+
+      - name: Commit updated ledgers if changed
+        run: |
+          git config user.name "AlgoQuant Guardian Bot"
+          git config user.email "bot@algo-quant-hub.local"
+          git add backtests/nse_holidays.json backtests/option_paper_ledger.csv backtests/nav_history.csv backtests/paper_ledger.csv backtests/order_book.csv backtests/trade_history.csv backtests/paper_meta.json backtests/live_signal_sheet.csv backtests/sector_heatmap.csv || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: 24/7 Guardian SL/NAV/Holiday auto-sync"
+            git push
+          else
+            echo "No ledger or holiday changes to commit."
+          fi

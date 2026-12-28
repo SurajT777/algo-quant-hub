@@ -43,17 +43,12 @@ FYERS_UNDERLYING_MAP = {
 }
 
 
+from backtests.cloud_state import get_runtime_secrets
+
+
 def load_local_env() -> dict[str, str]:
-    """Read local `.env` cleanly without mutating global repo state."""
-    env = dict(os.environ)
-    if ENV_PATH.exists():
-        for raw in ENV_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-    return env
+    """Read `.env`, `os.environ`, and Streamlit `st.secrets` cleanly."""
+    return get_runtime_secrets()
 
 
 def generate_totp(secret_b32: str, interval: int = 30, digits: int = 6) -> str:

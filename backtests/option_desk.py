@@ -12,7 +12,7 @@ VWAP, ORB 09:15-09:30, 24-bin VPVR POC/VAH/VAL, 5-DTE Expected Move, plus
 optional live NSE Option Chain OI Walls with honest fallback).
 """
 
-from datetime import date
+from datetime import date, datetime, timedelta
 import math
 from pathlib import Path
 import sys
@@ -26,8 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.cloud_state import save_repo_file
 from backtests.fyers_connector import fetch_fyers_option_chain_safe
-from backtests.nse_calendar import assess_option_event_risk, ist_today
+from backtests.nse_calendar import assess_option_event_risk, assess_stock_corporate_events, count_trading_days_between, ist_now, ist_today
 from backtests.option_hedge_audit import (
     _round50,
     bs_price,
@@ -241,8 +242,23 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     except Exception:
         pass
 
-    # Event & NSE Holiday Guard (Budget, RBI MPC, US Fed FOMC, NSE closures)
+    # Event & NSE Holiday Guard (Budget, RBI MPC, US Fed FOMC, NSE closures + Stock Earnings/Corp Actions)
     ev_risk = assess_option_event_risk(start_d=ist_today(), cal_dte=dte)
+    stock_ev = {"high_blocks": [], "cautions": [], "upcoming": [], "sources": []}
+    if not is_index:
+        stock_ev = assess_stock_corporate_events(symbol, start_d=ist_today(), cal_dte=dte)
+        if stock_ev["high_blocks"]:
+            ev_risk["events_in_window"].extend(stock_ev["high_blocks"])
+            ev_risk["level"] = "HIGH_BLOCK"
+            ev_risk["size_mult"] = 0.0
+            ev_risk["action"] = "NO SHORT CREDIT / STAY FLAT (Stock Results / Corporate Action Guard)"
+        elif stock_ev["cautions"] and ev_risk["level"] in ("CLEAR", "HOLIDAY_BRIDGE"):
+            ev_risk["events_in_window"].extend(stock_ev["cautions"])
+            ev_risk["level"] = "ELEVATED_CAUTION"
+            ev_risk["size_mult"] = 0.5
+            ev_risk["action"] = "CORP ACTION CAUTION: Max 50% Size OR Widen Strikes (+0.25σ)"
+    ev_risk["stock_upcoming"] = stock_ev["upcoming"]
+    ev_risk["stock_sources"] = stock_ev["sources"]
     trading_dte = ev_risk["trading_dte"]
 
     # Regime classification matching our 6Y audited system + Event Spike Guard
@@ -364,7 +380,7 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
 
     if ev_risk["level"] == "HIGH_BLOCK":
         ev_names = ", ".join(e["name"] for e in ev_risk["events_in_window"])
-        why_reason = f"Macro Event Guard BLOCKED: {ev_names} window ke andar aa raha hai -> Short credit paused (Stay Flat)."
+        why_reason = f"Event / Corp-Action Guard BLOCKED: {ev_names} window ke andar aa raha hai -> Short credit paused (Stay Flat)."
     elif vix_now >= 22.0:
         why_reason = f"VIX {vix_now:.2f} >= 22 (High Panic) -> Option selling blocked for safety."
     elif "BULLISH" in regime:
@@ -429,3 +445,168 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         "est_margin_inr": est_margin_inr,
         "audit_6y": AUDIT_6Y_SUMMARY,
     }
+
+
+OPT_LEDGER_CSV = ROOT / "backtests" / "option_paper_ledger.csv"
+OPT_COLS = [
+    "Trade_ID", "Entry_Date", "Expiry_Date", "Underlying", "Lot_Size",
+    "Regime", "Strategy", "Legs_Summary", "Net_Credit_INR",
+    "Max_Loss_Cap_INR", "Margin_Used_INR", "Entry_Costs_INR",
+    "Status", "Realized_PnL_INR", "Notes",
+]
+
+
+def _encode_legs(legs: list[dict]) -> str:
+    return "|".join(f"{lg['Strike']:.0f}:{lg['Kind']}:{lg['Side']}:{lg['Prem']:.2f}" for lg in legs)
+
+
+def _decode_legs(summary: str) -> list[dict]:
+    out = []
+    for part in str(summary).split("|"):
+        bits = part.strip().split(":")
+        if len(bits) == 4:
+            out.append({"Strike": float(bits[0]), "Kind": bits[1], "Side": bits[2], "Prem": float(bits[3])})
+    return out
+
+
+def execute_option_paper_trade(plan: dict, opt_pool_inr: float = 400_000.0) -> dict:
+    """Log a strictly-hedged (0% Naked) paper trade into `option_paper_ledger.csv` and sync."""
+    legs = plan.get("legs") or []
+    if len(legs) not in (2, 4):
+        return {"ok": False, "msg": "Blocked: Only strictly hedged 2-leg Spreads or 4-leg Iron Condors allowed (0% Naked)."}
+    if plan.get("event_risk", {}).get("level") == "HIGH_BLOCK":
+        return {"ok": False, "msg": "Blocked by Event / Corporate Action Guard — Stay Flat."}
+
+    df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame(columns=OPT_COLS)
+    used_margin = float(df[df["Status"] == "OPEN"]["Margin_Used_INR"].sum()) if not df.empty else 0.0
+    req_margin = float(plan.get("est_margin_inr", 0.0))
+    if used_margin + req_margin > opt_pool_inr:
+        return {"ok": False, "msg": f"Insufficient Option Pool margin (Free ₹{max(0.0, opt_pool_inr - used_margin):,.0f} < Required ₹{req_margin:,.0f})."}
+
+    now_ist = ist_now()
+    entry_d = now_ist.date()
+    exp_d = entry_d + timedelta(days=int(plan.get("dte", 5)))
+    tid = f"OPT-{now_ist.strftime('%Y%m%d-%H%M%S')}"
+    new_row = {
+        "Trade_ID": tid,
+        "Entry_Date": entry_d.strftime("%Y-%m-%d"),
+        "Expiry_Date": exp_d.strftime("%Y-%m-%d"),
+        "Underlying": plan["symbol"],
+        "Lot_Size": int(plan["lot_size"]),
+        "Regime": plan["regime"],
+        "Strategy": plan["strategy"],
+        "Legs_Summary": _encode_legs(legs),
+        "Net_Credit_INR": float(plan["net_credit_inr"]),
+        "Max_Loss_Cap_INR": float(plan["max_loss_inr"]),
+        "Margin_Used_INR": req_margin,
+        "Entry_Costs_INR": float(plan["entry_costs_inr"]),
+        "Status": "OPEN",
+        "Realized_PnL_INR": 0.0,
+        "Notes": f"SL_1.6x_INR={plan['sl_trigger_inr']:.2f} | TradDTE={plan.get('trading_dte', plan['dte'])}",
+    }
+    df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+    sync = save_repo_file("backtests/option_paper_ledger.csv", df.to_csv(index=False), f"Log hedged paper option trade {tid} ({plan['symbol']})")
+    return {"ok": True, "trade_id": tid, "sync": sync}
+
+
+def _calc_spread_mtm_inr(legs: list[dict], spot: float, rem_t_yr: float, vix_now: float, lot_size: int, credit_inr: float, entry_cost: float, is_expiry: bool) -> tuple[float, float, float]:
+    iv_d = min(0.65, max(0.095, (vix_now / 100.0) * 1.08))
+    cur_val_pts = 0.0
+    exit_cost = 0.0
+    for lg in legs:
+        p_now = bs_price(spot, lg["Strike"], 0.0 if is_expiry else rem_t_yr, iv_d, lg["Kind"])
+        cur_val_pts += p_now if lg["Side"] == "SELL" else -p_now
+        opp_side = "buy" if lg["Side"] == "SELL" else "sell"
+        if (not is_expiry) or p_now > 0.5:
+            exit_cost += nse_option_leg_cost(p_now * lot_size, opp_side, lot_size)
+    gross_mtm = credit_inr - (cur_val_pts * lot_size)
+    net_mtm = gross_mtm - entry_cost - exit_cost
+    return round(gross_mtm, 2), round(exit_cost, 2), round(net_mtm, 2)
+
+
+def evaluate_open_option_positions(auto_close: bool = True) -> dict:
+    """Re-price OPEN hedged option positions, check SL 1.6x & Expiry, and persist updates."""
+    if not OPT_LEDGER_CSV.exists():
+        return {"open_rows": [], "closed_now": [], "sync": None}
+    df = pd.read_csv(OPT_LEDGER_CSV)
+    if df.empty or "Status" not in df.columns:
+        return {"open_rows": [], "closed_now": [], "sync": None}
+
+    open_mask = df["Status"] == "OPEN"
+    if not open_mask.any():
+        return {"open_rows": [], "closed_now": [], "sync": None}
+
+    syms = sorted(set(df.loc[open_mask, "Underlying"].astype(str).tolist()))
+    yf_map = {s: INDEX_YF_MAP.get(s, f"{s}.NS") for s in syms}
+    tickers = list(set(yf_map.values())) + ["^INDIAVIX"]
+    raw = yf.download(tickers, period="5d", interval="1d", progress=False, auto_adjust=True)["Close"]
+    if isinstance(raw, pd.Series):
+        raw = raw.to_frame(name=tickers[0])
+    vix_now = float(raw["^INDIAVIX"].dropna().iloc[-1]) if "^INDIAVIX" in raw.columns and not raw["^INDIAVIX"].dropna().empty else 14.0
+
+    today_d = ist_today()
+    open_mtm_rows = []
+    closed_now = []
+    changed = False
+
+    for idx, r in df[open_mask].iterrows():
+        sym = str(r["Underlying"])
+        tkr = yf_map[sym]
+        spot = float(raw[tkr].dropna().iloc[-1]) if tkr in raw.columns and not raw[tkr].dropna().empty else None
+        if spot is None:
+            continue
+        legs = _decode_legs(r["Legs_Summary"])
+        lot_sz = int(r["Lot_Size"])
+        cred_inr = float(r["Net_Credit_INR"])
+        max_loss_cap = float(r["Max_Loss_Cap_INR"])
+        ent_cost = float(r["Entry_Costs_INR"])
+        exp_d = datetime.strptime(str(r["Expiry_Date"])[:10], "%Y-%m-%d").date()
+        is_exp = today_d >= exp_d
+        rem_trd = count_trading_days_between(today_d, exp_d)
+        rem_t = max(1e-6, rem_trd / 252.0)
+
+        gross_mtm, ex_cost, net_mtm = _calc_spread_mtm_inr(legs, spot, rem_t, vix_now, lot_sz, cred_inr, ent_cost, is_exp)
+        sl_lim = -1.6 * cred_inr
+
+        if auto_close and (is_exp or gross_mtm <= sl_lim):
+            final_gross = max(-max_loss_cap, sl_lim if (not is_exp and gross_mtm <= sl_lim) else gross_mtm)
+            final_net = round(final_gross - ent_cost - ex_cost, 2)
+            reason = "EXPIRED" if is_exp else "CLOSED_SL_1.6x"
+            df.at[idx, "Status"] = reason
+            df.at[idx, "Realized_PnL_INR"] = final_net
+            df.at[idx, "Notes"] = f"{r['Notes']} | {reason} @ Spot {spot:,.1f} ({today_d})"
+            changed = True
+            closed_now.append({"Trade_ID": r["Trade_ID"], "Underlying": sym, "Status": reason, "Net_INR": final_net})
+        else:
+            open_mtm_rows.append({
+                "Trade_ID": r["Trade_ID"],
+                "Underlying": sym,
+                "Strategy": r["Strategy"],
+                "Expiry": str(r["Expiry_Date"])[:10],
+                "Spot_Now": round(spot, 2),
+                "Credit_INR": cred_inr,
+                "SL_Trigger_INR": round(sl_lim, 2),
+                "Live_Gross_MTM": gross_mtm,
+                "Live_Net_MTM": net_mtm,
+                "Margin_INR": float(r["Margin_Used_INR"]),
+            })
+
+    sync = None
+    if changed:
+        sync = save_repo_file("backtests/option_paper_ledger.csv", df.to_csv(index=False), f"Auto-settle option positions ({len(closed_now)} closed)")
+    return {"open_rows": open_mtm_rows, "closed_now": closed_now, "sync": sync}
+
+
+def close_option_paper_trade(trade_id: str, reason: str = "MANUAL_EXIT") -> dict:
+    """Manually square off an OPEN paper option trade at current MTM."""
+    res = evaluate_open_option_positions(auto_close=False)
+    match = next((x for x in res["open_rows"] if x["Trade_ID"] == trade_id), None)
+    df = pd.read_csv(OPT_LEDGER_CSV)
+    mask = (df["Trade_ID"] == trade_id) & (df["Status"] == "OPEN")
+    if not mask.any():
+        return {"ok": False, "msg": f"Trade {trade_id} is not OPEN."}
+    net_val = match["Live_Net_MTM"] if match else 0.0
+    df.loc[mask, "Status"] = reason
+    df.loc[mask, "Realized_PnL_INR"] = net_val
+    sync = save_repo_file("backtests/option_paper_ledger.csv", df.to_csv(index=False), f"Square off {trade_id} ({reason})")
+    return {"ok": True, "trade_id": trade_id, "realized_inr": net_val, "sync": sync}

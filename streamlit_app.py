@@ -21,11 +21,15 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.cloud_state import is_github_sync_configured, save_repo_file
 from backtests.nse_calendar import next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
     POPULAR_STOCK_OPTIONS,
     build_hedged_option_plan,
+    close_option_paper_trade,
+    evaluate_open_option_positions,
+    execute_option_paper_trade,
 )
 
 BACKTESTS = ROOT / "backtests"
@@ -643,13 +647,18 @@ def _render_options_desk(pools: dict[str, float]) -> None:
     if ev_lvl != "CLEAR":
         render_html(f'<div class="aq-alert"><span>🛡️ <strong>Event &amp; NSE Holiday Guard:</strong> {esc(ev.get("action", ""))} · Next Macro: {esc(nxt_ev_txt)}</span><span class="pill {ev_pill}">{esc(ev_lvl)}</span></div>')
 
+    stk_up = ev.get("stock_upcoming") or []
+    stk_up_txt = " · ".join(f'{esc(u["name"])} ({esc(u["date"])})' for u in stk_up[:2]) if stk_up else ""
+
     if opt_sub.startswith("Trade Setup"):
         render_html(
             f'<div class="aq-card" style="margin-bottom:8px;border-left:3px solid var(--aq-accent);">'
             f'<div class="aq-card-hd"><span>📋 SUGGESTED WEEKLY TRADE SETUP (SIGNAL ONLY — NOT AN OPEN POSITION)</span><span class="pill pill-n">OPEN POSITIONS: {open_opt_cnt}</span></div>'
             f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
             f'<strong style="color:var(--aq-text);">Kyu Yeh Strikes Chune?</strong> {esc(op["why_reason"])}<br>'
-            f'<span style="font-size:11.5px;">Next Macro Watch: <strong style="color:var(--aq-text);">{esc(nxt_ev_txt)}</strong></span>'
+            f'<span style="font-size:11.5px;">Next Macro Watch: <strong style="color:var(--aq-text);">{esc(nxt_ev_txt)}</strong>'
+            + (f' &nbsp;|&nbsp; Stock Corp/Results Watch: <strong style="color:var(--aq-text);">{stk_up_txt}</strong>' if stk_up_txt else '')
+            + '</span>'
             f'</div></div>'
             f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
@@ -671,8 +680,20 @@ def _render_options_desk(pools: dict[str, float]) -> None:
                 f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th>Hedge Role</th>'
                 f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
             )
+            ex1, ex2 = st.columns([1.8, 3.2], gap="small")
+            with ex1:
+                if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK"), key="btn_log_opt_paper", use_container_width=True):
+                    res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
+                    if res_ex["ok"]:
+                        st.success(f"Logged {res_ex['trade_id']} ({res_ex['sync']['status']})")
+                        st.rerun()
+                    else:
+                        st.warning(res_ex["msg"])
+            with ex2:
+                sync_msg = "GitHub Sync ACTIVE (Reboot-Proof)" if is_github_sync_configured() else "GitHub Actions 24/7 SL Monitor Active · Cloud UI saves require GITHUB_TOKEN Secret"
+                st.caption(f"0% Naked Rule Enforced · Auto SL 1.6x monitored every 30m · {sync_msg}")
         else:
-            gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event Guard Blocked ({ev.get('action', 'Major Macro Event')})"
+            gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event / Corp-Action Guard Blocked ({ev.get('action', 'Major Event')})"
             render_html(f'<div class="aq-alert"><span><strong>{esc(gate_msg)}:</strong> Option selling paused — Stay Flat.</span></div>')
 
         ema_chips = " ".join(
@@ -703,10 +724,34 @@ def _render_options_desk(pools: dict[str, float]) -> None:
         )
 
     elif opt_sub.startswith("Open Option"):
-        if opt_df.empty or open_opt_cnt == 0:
-            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;"><strong>0 Active Option Positions</strong> in <code>option_paper_ledger.csv</code>. Tab <strong>Trade Setup (Signal Only)</strong> me jo dikh raha hai wo aaj ka recommended hedged setup hai, executed position nahi.</div>')
+        eval_res = evaluate_open_option_positions(auto_close=True)
+        if eval_res["closed_now"]:
+            for cl in eval_res["closed_now"]:
+                st.info(f"Auto-Settled {cl['Trade_ID']} ({cl['Underlying']}): {cl['Status']} | Net PnL {cl['Net_INR']:+,.2f}")
+        mtm_list = eval_res["open_rows"]
+        if not mtm_list:
+            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;"><strong>0 Active Option Positions</strong> in <code>option_paper_ledger.csv</code>. Tab <strong>Trade Setup (Signal Only)</strong> se <strong>Log 1-Lot Hedged Paper Trade</strong> dabakar start karein.</div>')
         else:
-            render_html('<div class="aq-tbl-wrap">' + opt_df.to_html(index=False, classes="aq-tbl") + '</div>')
+            m_rows = [
+                f'<tr><td><strong>{esc(m["Trade_ID"])}</strong></td><td><strong>{esc(m["Underlying"])}</strong></td><td>{esc(m["Strategy"])}</td><td>{esc(m["Expiry"])}</td><td class="num">{m["Spot_Now"]:,.1f}</td><td class="num">{inr(m["Credit_INR"])}</td><td class="num neg">{inr(m["SL_Trigger_INR"])}</td><td class="num"><span class="pill {"pill-g" if m["Live_Net_MTM"]>=0 else "pill-r"}">{m["Live_Net_MTM"]:+,.2f}</span></td><td class="num">{inr(m["Margin_INR"])}</td></tr>'
+                for m in mtm_list
+            ]
+            render_html(
+                '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
+                '<th>Trade ID</th><th>Symbol</th><th>Strategy</th><th>Expiry</th><th class="num">Spot</th>'
+                '<th class="num">Credit ₹</th><th class="num">SL 1.6x Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th>'
+                f'</tr></thead><tbody>{"".join(m_rows)}</tbody></table></div>'
+            )
+            sq1, sq2 = st.columns([2.2, 1.5], gap="small")
+            with sq1:
+                sel_tid = st.selectbox("Select Open Option Trade to Square Off", [m["Trade_ID"] for m in mtm_list], key="sel_sq_tid")
+            with sq2:
+                st.write("")
+                if st.button("Square Off Selected Trade", key="btn_sq_opt", use_container_width=True):
+                    r_sq = close_option_paper_trade(sel_tid)
+                    if r_sq["ok"]:
+                        st.success(f"Closed {sel_tid} | Realized {r_sq['realized_inr']:+,.2f} ({r_sq['sync']['status']})")
+                        st.rerun()
 
     else:
         lot_preview = " · ".join(f"{esc(k)}: <strong>{op['all_lots'].get(k, '--')}</strong>" for k in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX (BSE)", "LAURUSLABS"])
@@ -1031,12 +1076,14 @@ def render_dashboard_body(theme_choice: str) -> None:
             )
 
         updated_pools = {"stocks_cash_inr": float(new_stk), "options_hedged_inr": float(new_opt)}
+        sync_badge = "GITHUB_SYNCED (Permanent Cloud Persistence)" if is_github_sync_configured() else "LOCAL_ONLY (Add GITHUB_TOKEN in Streamlit Secrets for Cloud Reboot Persistence)"
         if updated_pools != pools:
             st.session_state["aq_pools"] = updated_pools
-            try:
-                FUNDS_JSON.write_text(json.dumps({**updated_pools, "notes": "Strict capital isolation: Stocks Cash FPI 150 and Hedged Options pools & ledgers never mix."}, indent=2), encoding="utf-8")
-            except Exception:
-                pass
+            payload = json.dumps({**updated_pools, "notes": "Strict capital isolation: Stocks Cash FPI 150 and Hedged Options pools & ledgers never mix."}, indent=2)
+            res_sync = save_repo_file("backtests/funds_allocation.json", payload, f"Update capital pools: Cash={int(new_stk)}, Opt={int(new_opt)}")
+            st.info(f"Pool Save Status: {res_sync['status']}")
+        else:
+            st.caption(f"Persistence Mode: {sync_badge}")
 
 
 def main() -> None:

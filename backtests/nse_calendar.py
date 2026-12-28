@@ -293,3 +293,123 @@ def assess_option_event_risk(start_d: date | None = None, cal_dte: int = 5) -> d
         "rbi_advisory": rbi_advisory,
         "last_synced_ist": data.get("last_synced_ist", "builtin"),
     }
+
+
+def _parse_any_date(val: object) -> date | None:
+    if isinstance(val, date) and not isinstance(val, datetime):
+        return val
+    if isinstance(val, datetime):
+        return val.date()
+    s = str(val).strip()
+    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s[:11], fmt).date()
+        except Exception:
+            continue
+    return None
+
+
+def assess_stock_corporate_events(symbol: str, start_d: date | None = None, cal_dte: int = 5) -> dict:
+    """Check Quarterly Earnings, Dividends, Splits, Bonus, Buybacks & NSE Board Meetings.
+
+    Combines cloud-safe Yahoo Finance (`calendar`) with live NSE corporate-action
+    and board-meeting feeds when reachable.
+    """
+    sym = symbol.upper().replace(".NS", "").strip()
+    s_d = start_d or ist_today()
+    e_d = s_d + timedelta(days=max(1, cal_dte))
+    high_blocks: list[dict] = []
+    cautions: list[dict] = []
+    upcoming: list[dict] = []
+    sources: list[str] = []
+
+    # 1. Yahoo Finance Calendar (Cloud-safe worldwide: Earnings Date & Ex-Dividend Date)
+    try:
+        import yfinance as yf
+
+        cal = yf.Ticker(f"{sym}.NS").calendar or {}
+        sources.append("Yahoo Finance Calendar")
+        for ed_raw in cal.get("Earnings Date", []) or []:
+            ed = _parse_any_date(ed_raw)
+            if not ed:
+                continue
+            item = {"date": ed.strftime("%Y-%m-%d"), "name": f"{sym} Quarterly Results / Earnings", "impact": "HIGH_BLOCK", "source": "yfinance"}
+            if ed >= s_d:
+                upcoming.append(item)
+            if (s_d - timedelta(days=1)) <= ed <= (e_d + timedelta(days=2)):
+                high_blocks.append(item)
+
+        ex_div = _parse_any_date(cal.get("Ex-Dividend Date"))
+        if ex_div:
+            item = {"date": ex_div.strftime("%Y-%m-%d"), "name": f"{sym} Ex-Dividend Date", "impact": "ELEVATED", "source": "yfinance"}
+            if ex_div >= s_d:
+                upcoming.append(item)
+            if s_d <= ex_div <= (e_d + timedelta(days=1)):
+                cautions.append(item)
+    except Exception:
+        pass
+
+    # 2. NSE Live Board Meetings & Corporate Actions (Split / Bonus / Buyback / Results)
+    try:
+        import http.cookiejar
+
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        opener.addheaders = [
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
+            ("Accept", "application/json,text/plain,*/*"),
+            ("Accept-Language", "en-US,en;q=0.9"),
+        ]
+        opener.open("https://www.nseindia.com", timeout=3.5).read()
+        ev_raw = opener.open("https://www.nseindia.com/api/event-calendar", timeout=4.0).read().decode("utf-8", "ignore")
+        ev_rows = json.loads(ev_raw)
+        if isinstance(ev_rows, list):
+            sources.append("NSE Board Events")
+            for row in ev_rows:
+                if str(row.get("symbol", "")).upper() != sym:
+                    continue
+                ed = _parse_any_date(row.get("date"))
+                if not ed:
+                    continue
+                purp = str(row.get("purpose", "Board Meeting")).strip()
+                is_heavy = any(k in purp.lower() for k in ("result", "financial", "bonus", "split", "buyback", "dividend", "merger", "fund"))
+                imp = "HIGH_BLOCK" if any(k in purp.lower() for k in ("result", "financial", "bonus", "split", "buyback", "merger")) else "ELEVATED"
+                item = {"date": ed.strftime("%Y-%m-%d"), "name": f"{sym} NSE Board: {purp}", "impact": imp, "source": "NSE"}
+                if ed >= s_d:
+                    upcoming.append(item)
+                if s_d <= ed <= (e_d + timedelta(days=2)):
+                    (high_blocks if is_heavy and imp == "HIGH_BLOCK" else cautions).append(item)
+
+        ca_raw = opener.open(f"https://www.nseindia.com/api/corporates-corporateActions?index=equities&symbol={sym}", timeout=4.0).read().decode("utf-8", "ignore")
+        ca_rows = json.loads(ca_raw)
+        if isinstance(ca_rows, list):
+            sources.append("NSE Corp Actions")
+            for row in ca_rows[:12]:
+                ed = _parse_any_date(row.get("exDate"))
+                if not ed:
+                    continue
+                subj = str(row.get("subject", "Corporate Action")).strip()
+                imp = "HIGH_BLOCK" if any(k in subj.lower() for k in ("bonus", "split", "buyback", "rights", "demerger")) else "ELEVATED"
+                item = {"date": ed.strftime("%Y-%m-%d"), "name": f"{sym} Corp Action: {subj}", "impact": imp, "source": "NSE"}
+                if ed >= s_d:
+                    upcoming.append(item)
+                if s_d <= ed <= (e_d + timedelta(days=1)):
+                    (high_blocks if imp == "HIGH_BLOCK" else cautions).append(item)
+    except Exception:
+        pass
+
+    # Deduplicate by (date, name)
+    seen = set()
+    uniq_up = []
+    for x in sorted(upcoming, key=lambda r: r["date"]):
+        key = (x["date"], x["name"][:35])
+        if key not in seen:
+            seen.add(key)
+            uniq_up.append(x)
+
+    return {
+        "high_blocks": high_blocks,
+        "cautions": cautions,
+        "upcoming": uniq_up[:5],
+        "sources": sources or ["Fallback"],
+    }
