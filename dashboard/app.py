@@ -16,11 +16,13 @@ from pathlib import Path
 import socket
 import sys
 import traceback
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.option_desk import build_hedged_option_plan
 from backtests.paper_tracker import get_mtm_snapshot, rebalance_portfolio
 
 
@@ -88,6 +90,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/snapshot":
             try:
                 self._send_json({"ok": True, "data": get_mtm_snapshot()})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc), "trace": traceback.format_exc()}, 500)
+        elif self.path.startswith("/api/option_desk"):
+            try:
+                qs = parse_qs(urlparse(self.path).query)
+                sym = qs.get("symbol", ["NIFTY"])[0]
+                dte = int(qs.get("dte", ["5"])[0])
+                self._send_json({"ok": True, "data": build_hedged_option_plan(sym, dte=dte)})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc), "trace": traceback.format_exc()}, 500)
         else:

@@ -1,0 +1,347 @@
+"""Separate Strictly-Hedged Option Selling Desk (Bullish / Bearish / Sideways).
+
+Zero Naked Positions Allowed:
+- Bullish  -> Bull Put Spread  (Short Put + Long OTM Hedge Put)
+- Bearish  -> Bear Call Spread (Short Call + Long OTM Hedge Call)
+- Sideways -> Iron Condor      (Both Sides Short + Mandatory OTM Hedge Wings)
+- VIX >= 22 -> Cash / Stay Flat
+
+Pulls live Index + Stock F&O lot sizes directly from NSE `fo_mktlots.csv` and
+computes all chart indicators (EMA 9/21/50/100/150/200, SuperTrend 10/1, ADX 14,
+VWAP, ORB 09:15-09:30, 24-bin VPVR POC/VAH/VAL, 5-DTE Expected Move, plus
+optional live NSE Option Chain OI Walls with honest fallback).
+"""
+
+import math
+from pathlib import Path
+import sys
+import urllib.request
+import json
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backtests.option_hedge_audit import (
+    _round50,
+    bs_price,
+    compute_adx,
+    nse_option_leg_cost,
+)
+from backtests.orb_v4_nifty_audit import _clean_yf, compute_supertrend
+
+
+FALLBACK_INDEX_LOTS = {
+    "NIFTY": 65,
+    "BANKNIFTY": 30,
+    "FINNIFTY": 60,
+    "MIDCPNIFTY": 120,
+    "NIFTYNXT50": 25,
+    "SENSEX (BSE)": 20,  # 20 for Dec-2026; 25 from Jan-2027 onwards
+}
+
+INDEX_YF_MAP = {
+    "NIFTY": "^NSEI",
+    "BANKNIFTY": "^NSEBANK",
+    "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
+    "MIDCPNIFTY": "NIFTY_MID_SELECT.NS",
+    "NIFTYNXT50": "^NSMIDCP",
+    "SENSEX (BSE)": "^BSESN",
+}
+
+POPULAR_STOCK_OPTIONS = [
+    "LAURUSLABS", "RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN",
+    "INFY", "TCS", "DIVISLAB", "COFORGE", "TECHM", "DLF", "TRENT", "DIXON", "BEL", "HAL",
+]
+
+AUDIT_6Y_SUMMARY = {
+    "window": "6.0 Years (2020-12 to 2026-12)",
+    "lot_size": 65,
+    "trades": 273,
+    "win_rate_pct": 73.63,
+    "profit_factor": 1.61,
+    "gross_pnl_inr": 293448.01,
+    "costs_inr": 65299.40,
+    "net_pnl_inr": 228148.45,
+    "cagr_pct": 13.53,
+    "max_dd_pct": -12.70,
+    "worst_week_inr": -6766.75,
+    "rule": "Winner Hold-to-Expiry + SL 1.6x Credit (0% Naked)",
+    "regimes": {
+        "BULLISH": {"trades": 86, "win": 76.7, "net": 79855.38},
+        "BEARISH": {"trades": 43, "win": 67.4, "net": 14043.67},
+        "SIDEWAYS": {"trades": 144, "win": 73.6, "net": 134249.40},
+    },
+}
+
+
+def fetch_all_nse_lot_sizes() -> dict[str, int]:
+    """Fetch live Index + ~215 F&O Stock lot sizes from NSE `fo_mktlots.csv`."""
+    lots = dict(FALLBACK_INDEX_LOTS)
+    url = "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        text = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", "ignore")
+        for line in text.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 3 and parts[1] not in ("SYMBOL", "Symbol", "") and parts[2].isdigit():
+                lots[parts[1]] = int(parts[2])
+    except Exception:
+        pass
+    return lots
+
+
+def fetch_live_oi_walls(symbol: str, is_index: bool) -> dict:
+    """Attempt live NSE Option Chain OI walls (Call Wall, Put Wall, Max Pain, PCR)."""
+    if symbol.startswith("SENSEX"):
+        return {"source": "Unavailable (BSE Index — Expected Move Proxy)", "call_wall": None, "put_wall": None, "max_pain": None, "pcr": None}
+    nse_sym = symbol.upper()
+    endpoint = (
+        f"https://www.nseindia.com/api/option-chain-indices?symbol={nse_sym}"
+        if is_index
+        else f"https://www.nseindia.com/api/option-chain-equities?symbol={nse_sym}"
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        opener.addheaders = [
+            ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
+            ("Accept", "application/json,text/plain,*/*"),
+            ("Referer", "https://www.nseindia.com/option-chain"),
+        ]
+        opener.open("https://www.nseindia.com/option-chain", timeout=4).read()
+        raw = opener.open(endpoint, timeout=5).read().decode("utf-8", "ignore")
+        data = json.loads(raw)
+        records = data.get("filtered", {}).get("data", [])
+        if not records:
+            return {"source": "Expected Move Proxy (NSE OI empty)", "call_wall": None, "put_wall": None, "max_pain": None, "pcr": None}
+
+        ce_oi, pe_oi = {}, {}
+        tot_ce, tot_pe = 0, 0
+        for row in records:
+            k = float(row.get("strikePrice", 0))
+            c_oi = float(row.get("CE", {}).get("openInterest", 0) or 0)
+            p_oi = float(row.get("PE", {}).get("openInterest", 0) or 0)
+            ce_oi[k] = ce_oi.get(k, 0.0) + c_oi
+            pe_oi[k] = pe_oi.get(k, 0.0) + p_oi
+            tot_ce += c_oi
+            tot_pe += p_oi
+
+        call_wall = max(ce_oi, key=ce_oi.get) if ce_oi else None
+        put_wall = max(pe_oi, key=pe_oi.get) if pe_oi else None
+        pcr = round(tot_pe / tot_ce, 2) if tot_ce > 0 else None
+
+        strikes = sorted(set(ce_oi) | set(pe_oi))
+        max_pain = None
+        if strikes:
+            best_pain = float("inf")
+            for s in strikes:
+                pain = sum(max(0.0, s - k) * ce_oi.get(k, 0.0) + max(0.0, k - s) * pe_oi.get(k, 0.0) for k in strikes)
+                if pain < best_pain:
+                    best_pain = pain
+                    max_pain = s
+        return {"source": "Live NSE Option Chain", "call_wall": call_wall, "put_wall": put_wall, "max_pain": max_pain, "pcr": pcr}
+    except Exception:
+        return {"source": "VPVR + VIX Expected Move (NSE OI blocked on host)", "call_wall": None, "put_wall": None, "max_pain": None, "pcr": None}
+
+
+def _compute_vpvr_24(df: pd.DataFrame, bins: int = 24) -> tuple[float, float, float]:
+    """Compute 24-bin Volume Profile POC, Value Area High, and Value Area Low."""
+    sub = df.tail(90).copy()
+    if sub.empty or sub["Volume"].sum() <= 0:
+        c = float(df["Close"].iloc[-1])
+        return c, c * 1.02, c * 0.98
+    lo, hi = float(sub["Low"].min()), float(sub["High"].max())
+    if hi <= lo:
+        return lo, hi, lo
+    edges = np.linspace(lo, hi, bins + 1)
+    vols = np.zeros(bins, dtype=float)
+    tp = ((sub["High"] + sub["Low"] + sub["Close"]) / 3.0).to_numpy()
+    v = sub["Volume"].fillna(0.0).to_numpy()
+    idx = np.clip(np.digitize(tp, edges) - 1, 0, bins - 1)
+    for bi, bv in zip(idx, v):
+        vols[bi] += bv
+    poc_idx = int(np.argmax(vols))
+    poc = 0.5 * (edges[poc_idx] + edges[poc_idx + 1])
+
+    # 70% Value Area expansion around POC
+    tot_v = vols.sum()
+    acc = vols[poc_idx]
+    l_i, r_i = poc_idx, poc_idx
+    while acc < 0.70 * tot_v and (l_i > 0 or r_i < bins - 1):
+        lv = vols[l_i - 1] if l_i > 0 else -1
+        rv = vols[r_i + 1] if r_i < bins - 1 else -1
+        if rv >= lv:
+            r_i += 1
+            acc += rv
+        else:
+            l_i -= 1
+            acc += lv
+    return round(poc, 2), round(edges[r_i + 1], 2), round(edges[l_i], 2)
+
+
+def _round_strike(px: float, step: float) -> float:
+    return round(px / step) * step
+
+
+def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
+    """Compute live indicators, regime, and strictly-hedged spread legs (0% Naked)."""
+    lots = fetch_all_nse_lot_sizes()
+    lot_size = lots.get(symbol, FALLBACK_INDEX_LOTS.get(symbol, 50))
+    is_index = symbol in INDEX_YF_MAP
+    yf_ticker = INDEX_YF_MAP.get(symbol, f"{symbol}.NS")
+
+    d_raw = yf.download([yf_ticker, "^INDIAVIX"], period="15mo", interval="1d", progress=False, auto_adjust=True)
+    # Extract single ticker cleanly
+    close_s = d_raw["Close"][yf_ticker].dropna()
+    high_s = d_raw["High"][yf_ticker].dropna()
+    low_s = d_raw["Low"][yf_ticker].dropna()
+    vol_s = d_raw["Volume"][yf_ticker].reindex(close_s.index).fillna(0.0) if "Volume" in d_raw else pd.Series(0.0, index=close_s.index)
+    vix_s = d_raw["Close"]["^INDIAVIX"].dropna()
+    vix_now = float(vix_s.iloc[-1]) if not vix_s.empty else 14.0
+
+    df_d = pd.DataFrame({"High": high_s, "Low": low_s, "Close": close_s, "Volume": vol_s}).dropna()
+    spot = float(df_d["Close"].iloc[-1])
+    as_of = pd.to_datetime(df_d.index[-1]).strftime("%Y-%m-%d")
+
+    # 6 EMAs (matching user's chart: 9, 21, 50, 100, 150, 200)
+    emas = {p: round(float(df_d["Close"].ewm(span=p, adjust=False).mean().iloc[-1]), 2) for p in (9, 21, 50, 100, 150, 200)}
+    st_arr = compute_supertrend(df_d["High"], df_d["Low"], df_d["Close"], length=10, mult=1.0)
+    st_bull = int(st_arr[-1]) == -1
+    adx_now = round(float(compute_adx(df_d, period=14)[-1]), 2)
+    poc, vah, val = _compute_vpvr_24(df_d, bins=24)
+
+    # 5m intraday overlay for VWAP + ORB (09:15-09:30) + freshest LTP
+    vwap_val, orb_h, orb_l = spot, None, None
+    try:
+        m5 = yf.download(yf_ticker, period="5d", interval="5m", progress=False, auto_adjust=False)
+        m5 = _clean_yf(m5)
+        if not m5.empty:
+            m5["Datetime"] = pd.to_datetime(m5["Datetime"])
+            if m5["Datetime"].dt.tz is not None:
+                m5["Datetime"] = m5["Datetime"].dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+            last_day = m5["Datetime"].dt.date.iloc[-1]
+            day_df = m5[m5["Datetime"].dt.date == last_day].copy()
+            if not day_df.empty:
+                spot = float(day_df["Close"].iloc[-1])
+                as_of = day_df["Datetime"].iloc[-1].strftime("%Y-%m-%d %H:%M IST")
+                tp = (day_df["High"] + day_df["Low"] + day_df["Close"]) / 3.0
+                v = day_df["Volume"].fillna(0.0)
+                if v.sum() > 0:
+                    vwap_val = round(float((tp * v).sum() / v.sum()), 2)
+                orb = day_df[(day_df["Datetime"].dt.hour == 9) & (day_df["Datetime"].dt.minute >= 15) & (day_df["Datetime"].dt.minute < 30)]
+                if not orb.empty:
+                    orb_h = round(float(orb["High"].max()), 2)
+                    orb_l = round(float(orb["Low"].min()), 2)
+    except Exception:
+        pass
+
+    # Regime classification matching our 6Y audited system
+    if vix_now >= 22.0:
+        regime = "HIGH-VIX PANIC (CASH)"
+        strategy_name = "NO TRADE — Stay Flat (VIX >= 22)"
+    elif spot > emas[50] and spot > emas[200] and st_bull and adx_now >= 18.0:
+        regime = "BULLISH TREND"
+        strategy_name = "Bull Put Spread (100% Hedged)"
+    elif spot < emas[50] and (not st_bull) and adx_now >= 18.0:
+        regime = "BEARISH TREND"
+        strategy_name = "Bear Call Spread (100% Hedged)"
+    else:
+        regime = "SIDEWAYS CONSOLIDATION"
+        strategy_name = "Iron Condor (100% Hedged)"
+
+    # Expected Move & Strikes
+    t_yr = max(1, dte) / 252.0
+    iv_dec = min(0.55, max(0.095, (vix_now / 100.0) * 1.08))
+    exp_move = spot * (vix_now / 100.0) * math.sqrt(t_yr)
+    exp_hi = round(spot + exp_move, 1)
+    exp_lo = round(spot - exp_move, 1)
+
+    step = 100.0 if ("BANK" in symbol or "SENSEX" in symbol) else (50.0 if is_index else max(5.0, round(spot * 0.01 / 5.0) * 5.0))
+    wing = 6 * step  # 300pt on NIFTY, 600pt on BANKNIFTY/SENSEX
+
+    oi_info = fetch_live_oi_walls(symbol, is_index=is_index)
+
+    legs = []
+    if "Bull Put" in strategy_name:
+        k_s = _round_strike(spot - 0.70 * exp_move, step)
+        if oi_info["put_wall"] and oi_info["put_wall"] < spot:
+            k_s = min(k_s, float(oi_info["put_wall"]))
+        k_l = k_s - wing
+        legs = [
+            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_s, "Prem": bs_price(spot, k_s, t_yr, iv_dec * 1.05, "PE"), "Role": "Income Seller"},
+            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_l, "Prem": bs_price(spot, k_l, t_yr, iv_dec * 1.12, "PE"), "Role": "Mandatory Tail Hedge"},
+        ]
+    elif "Bear Call" in strategy_name:
+        k_s = _round_strike(spot + 0.70 * exp_move, step)
+        if oi_info["call_wall"] and oi_info["call_wall"] > spot:
+            k_s = max(k_s, float(oi_info["call_wall"]))
+        k_l = k_s + wing
+        legs = [
+            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_s, "Prem": bs_price(spot, k_s, t_yr, iv_dec * 0.98, "CE"), "Role": "Income Seller"},
+            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_l, "Prem": bs_price(spot, k_l, t_yr, iv_dec * 1.04, "CE"), "Role": "Mandatory Tail Hedge"},
+        ]
+    elif "Iron Condor" in strategy_name:
+        k_sp = _round_strike(spot - 1.05 * exp_move, step)
+        k_sc = _round_strike(spot + 1.05 * exp_move, step)
+        if oi_info["put_wall"] and oi_info["put_wall"] < spot:
+            k_sp = min(k_sp, float(oi_info["put_wall"]))
+        if oi_info["call_wall"] and oi_info["call_wall"] > spot:
+            k_sc = max(k_sc, float(oi_info["call_wall"]))
+        legs = [
+            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_sp, "Prem": bs_price(spot, k_sp, t_yr, iv_dec * 1.06, "PE"), "Role": "Put Credit Wall"},
+            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_sp - wing, "Prem": bs_price(spot, k_sp - wing, t_yr, iv_dec * 1.14, "PE"), "Role": "Mandatory Put Wing"},
+            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_sc, "Prem": bs_price(spot, k_sc, t_yr, iv_dec * 0.98, "CE"), "Role": "Call Credit Wall"},
+            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_sc + wing, "Prem": bs_price(spot, k_sc + wing, t_yr, iv_dec * 1.05, "CE"), "Role": "Mandatory Call Wing"},
+        ]
+
+    net_credit_pts = sum(lg["Prem"] if lg["Side"] == "SELL" else -lg["Prem"] for lg in legs)
+    net_credit_inr = round(net_credit_pts * lot_size, 2)
+    max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2) if legs else 0.0
+    sl_trigger_inr = round(1.6 * net_credit_inr, 2) if legs else 0.0
+    entry_costs_inr = round(sum(nse_option_leg_cost(lg["Prem"] * lot_size, lg["Side"].lower(), lot_size) for lg in legs), 2)
+    est_margin_inr = round(max(max_loss_inr * 2.2, (wing * lot_size) * 2.1), 2) if legs else 0.0
+
+    for lg in legs:
+        lg["Prem"] = round(lg["Prem"], 2)
+        lg["Qty"] = lot_size
+        lg["Value_INR"] = round(lg["Prem"] * lot_size, 2)
+
+    return {
+        "symbol": symbol,
+        "is_index": is_index,
+        "settlement": "Cash-Settled" if is_index else "Physical Delivery Risk (F&O Stock)",
+        "lot_size": lot_size,
+        "all_lots": lots,
+        "as_of": as_of,
+        "spot": round(spot, 2),
+        "vix": round(vix_now, 2),
+        "regime": regime,
+        "strategy": strategy_name,
+        "dte": dte,
+        "exp_move_pts": round(exp_move, 1),
+        "exp_low": exp_lo,
+        "exp_high": exp_hi,
+        "indicators": {
+            "emas": emas,
+            "supertrend": "BULLISH" if st_bull else "BEARISH",
+            "adx14": adx_now,
+            "vwap": vwap_val,
+            "orb_high": orb_h,
+            "orb_low": orb_l,
+            "vpvr_poc": poc,
+            "vpvr_vah": vah,
+            "vpvr_val": val,
+        },
+        "oi_walls": oi_info,
+        "legs": legs,
+        "net_credit_pts": round(net_credit_pts, 2),
+        "net_credit_inr": net_credit_inr,
+        "max_loss_inr": max_loss_inr,
+        "sl_trigger_inr": sl_trigger_inr,
+        "entry_costs_inr": entry_costs_inr,
+        "est_margin_inr": est_margin_inr,
+        "audit_6y": AUDIT_6Y_SUMMARY,
+    }

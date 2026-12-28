@@ -566,6 +566,7 @@
     <button class="tab-btn" onclick="switchTab('rules', this)">Portfolio &amp; Rules</button>
     <button class="tab-btn" onclick="switchTab('signals', this)">Signal Radar (<span id="cntSig">0</span>)</button>
     <button class="tab-btn" onclick="switchTab('sectors', this)">Sectors (<span id="cntSec">0</span>)</button>
+    <button class="tab-btn" onclick="switchTab('options', this)">Option Desk (0% Naked)</button>
   </div>
 
   <!-- Main Workspace Glass Panel -->
@@ -601,6 +602,31 @@
     </div>
     <div id="tab-signals" class="table-wrap" style="display:none;"></div>
     <div id="tab-sectors" style="display:none;"></div>
+    <div id="tab-options" style="display:none;">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+        <select id="optSymSel" onchange="loadOptionDesk()" style="padding:8px 12px;border-radius:999px;border:1px solid var(--glass-border);background:var(--glass-elevated);color:var(--text);font-size:12.5px;font-weight:600;">
+          <option value="NIFTY">NIFTY (Index)</option>
+          <option value="BANKNIFTY">BANKNIFTY (Index)</option>
+          <option value="FINNIFTY">FINNIFTY (Index)</option>
+          <option value="MIDCPNIFTY">MIDCPNIFTY (Index)</option>
+          <option value="NIFTYNXT50">NIFTYNXT50 (Index)</option>
+          <option value="SENSEX (BSE)">SENSEX (BSE)</option>
+          <option value="LAURUSLABS">LAURUSLABS (F&amp;O Stock)</option>
+          <option value="RELIANCE">RELIANCE (F&amp;O Stock)</option>
+          <option value="HDFCBANK">HDFCBANK (F&amp;O Stock)</option>
+          <option value="COFORGE">COFORGE (F&amp;O Stock)</option>
+          <option value="DIVISLAB">DIVISLAB (F&amp;O Stock)</option>
+        </select>
+        <select id="optDteSel" onchange="loadOptionDesk()" style="padding:8px 12px;border-radius:999px;border:1px solid var(--glass-border);background:var(--glass-elevated);color:var(--text);font-size:12.5px;font-weight:600;">
+          <option value="3">3 DTE</option>
+          <option value="5" selected>5 DTE</option>
+          <option value="7">7 DTE</option>
+          <option value="14">14 DTE</option>
+        </select>
+        <button class="btn-primary" style="padding:7px 14px;" onclick="loadOptionDesk()">🔄 Scan Hedged Spread</button>
+      </div>
+      <div id="optDeskBody" style="color:var(--muted);font-size:13px;">Click "Option Desk" to scan live NSE Lot Sizes, Indicators &amp; 100% Hedged Spread Legs...</div>
+    </div>
   </div>
 
   <!-- End-of-Page Rebalance Checklist Alert -->
@@ -741,11 +767,51 @@ async function updateSafetyPin() {
   }
 }
 function switchTab(name, btn) {
-  ['holdings', 'orders', 'history', 'funds', 'rules', 'signals', 'sectors'].forEach(t => {
+  ['holdings', 'orders', 'history', 'funds', 'rules', 'signals', 'sectors', 'options'].forEach(t => {
     document.getElementById('tab-' + t).style.display = t === name ? 'block' : 'none';
   });
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
+  if (name === 'options' && !window._optLoaded) loadOptionDesk();
+}
+
+async function loadOptionDesk() {
+  const sym = document.getElementById('optSymSel').value;
+  const dte = document.getElementById('optDteSel').value;
+  const body = document.getElementById('optDeskBody');
+  body.innerHTML = '<div style="color:var(--muted);font-size:13px;">⏳ Fetching live NSE lot sizes, indicators &amp; 100% hedged strikes...</div>';
+  try {
+    const res = await fetch(`/api/option_desk?symbol=${encodeURIComponent(sym)}&dte=${encodeURIComponent(dte)}`);
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || 'Option desk failed');
+    const op = json.data;
+    window._optLoaded = true;
+    const ind = op.indicators;
+    const oi = op.oi_walls;
+    const au = op.audit_6y;
+    const legsHtml = !op.legs.length
+      ? '<div class="sec-card lag" style="margin:10px 0;"><strong>🛑 High VIX Gate Active (VIX &ge; 22):</strong> Option selling paused — Stay Flat.</div>'
+      : `<table><thead><tr><th>Leg</th><th>Strike</th><th>Side</th><th class="num">Qty (1 Lot)</th><th class="num">Est. Prem ₹</th><th class="num">Value ₹</th><th>Hedge Role</th></tr></thead><tbody>${op.legs.map(lg => `<tr><td><strong>${lg.Leg}</strong></td><td><strong>${Number(lg.Strike).toLocaleString('en-IN')} ${lg.Kind}</strong></td><td><span class="pill ${lg.Side==='SELL'?'pill-bad':'pill-buy'}">${lg.Side}</span></td><td class="num">${lg.Qty}</td><td class="num">${inr(lg.Prem)}</td><td class="num">${inr(lg.Value_INR)}</td><td style="color:var(--muted)">${lg.Role}</td></tr>`).join('')}</tbody></table>`;
+    const emaHtml = Object.entries(ind.emas).map(([p, v]) => `<span class="badge">EMA${p}: <strong class="${op.spot>v?'pos':'neg'}">${Number(v).toLocaleString('en-IN')}</strong></span>`).join(' ');
+    body.innerHTML = `
+      <div class="macro-strip" style="margin-bottom:10px;">
+        <span class="badge info"><strong>${op.symbol}</strong> Spot: ${inr(op.spot)} · VIX ${op.vix}</span>
+        <span class="badge ${op.is_index?'on':'warn'}">Live Lot: ${op.lot_size} · ${op.settlement}</span>
+        <span class="badge on">Regime: ${op.regime} · ${op.strategy} (0% Naked)</span>
+      </div>
+      <div class="sector-grid" style="margin-bottom:12px;">
+        <div class="sec-card lead"><div style="font-size:11px;color:var(--muted)">NET CREDIT (${op.dte}D)</div><div class="pos" style="font-size:19px;font-weight:700;">${inr(op.net_credit_inr)}</div><div class="sec-stats"><span>${op.net_credit_pts} pts × ${op.lot_size}</span><span>SL 1.6x: ${inr(op.sl_trigger_inr)}</span></div></div>
+        <div class="sec-card lag"><div style="font-size:11px;color:var(--muted)">MAX LOSS CAP (HEDGED)</div><div class="neg" style="font-size:19px;font-weight:700;">${inr(op.max_loss_inr)}</div><div class="sec-stats"><span>Est. Margin: ${inr(op.est_margin_inr)}</span><span>Fees: ${inr(op.entry_costs_inr)}</span></div></div>
+        <div class="sec-card"><div style="font-size:11px;color:var(--muted)">${op.dte}D EXPECTED MOVE (1σ)</div><div style="font-size:19px;font-weight:700;">±${op.exp_move_pts} pts</div><div class="sec-stats"><span>${op.exp_low} – ${op.exp_high}</span><span>VPVR POC: ${ind.vpvr_poc}</span></div></div>
+      </div>
+      <div style="margin-bottom:12px;">${legsHtml}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">
+        <div class="sec-card"><div class="sec-title"><span>Chart Indicators</span><span class="pill pill-buy">${ind.supertrend}</span></div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${emaHtml}</div><div style="font-size:12px;color:var(--muted);line-height:1.7;">ADX(14): <strong>${ind.adx14}</strong> · VWAP: <strong>${ind.vwap}</strong> · VPVR Area: <strong>${ind.vpvr_val}–${ind.vpvr_vah}</strong><br>OI Walls: ${oi.call_wall ? `Call ${oi.call_wall} / Put ${oi.put_wall} / MaxPain ${oi.max_pain}` : oi.source}</div></div>
+        <div class="sec-card lead"><div class="sec-title"><span>6Y NIFTY Hedged Audit (Lot 65)</span><span class="pill pill-buy">+13.53% CAGR · PF 1.61</span></div><div style="font-size:12px;color:var(--muted);line-height:1.7;">Rule: <strong>${au.rule}</strong> (${au.trades} trades)<br>Win: <strong>${au.win_rate_pct}%</strong> · MaxDD: <strong class="neg">${au.max_dd_pct}%</strong> · Net: <strong class="pos">${inr(au.net_pnl_inr)}</strong><br>Bullish: <strong class="pos">${inr(au.regimes.BULLISH.net)}</strong> · Bearish: <strong class="pos">${inr(au.regimes.BEARISH.net)}</strong> · Sideways: <strong class="pos">${inr(au.regimes.SIDEWAYS.net)}</strong></div></div>
+      </div>`;
+  } catch (e) {
+    body.innerHTML = `<div style="color:var(--red);">Option Desk Error: ${e.message}</div>`;
+  }
 }
 
 function renderRebalanceAlerts(d) {
