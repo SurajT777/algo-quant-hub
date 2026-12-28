@@ -30,6 +30,7 @@ from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
 
 PAPER_CAPITAL = 200_000.0
+CDSL_DP_CHARGE_INR = 15.93  # Normal discount broker CDSL DP fee (₹13.50 + 18% GST) per exited stock SELL
 SIGNAL_CSV = ROOT / "backtests" / "live_signal_sheet.csv"
 LEDGER_CSV = ROOT / "backtests" / "paper_ledger.csv"
 HISTORY_CSV = ROOT / "backtests" / "trade_history.csv"
@@ -448,7 +449,7 @@ def rebalance_portfolio() -> dict:
             kept_rows.append(r.to_dict())
         else:
             gross_proc = qty * px
-            sell_cost = CNC_PROFILE.compute_leg_cost(gross_proc, "sell")["total"] if qty > 0 else 0.0
+            sell_cost = (CNC_PROFILE.compute_leg_cost(gross_proc, "sell")["total"] + CDSL_DP_CHARGE_INR) if qty > 0 else 0.0
             net_proc = max(0.0, gross_proc - sell_cost)
             cash_pool += net_proc + idle
             cost_basis = qty * float(r["Entry_Price"]) + float(r["Entry_Charges_INR"])

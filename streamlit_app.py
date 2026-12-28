@@ -835,6 +835,16 @@ def render_dashboard_body(theme_choice: str) -> None:
                 f'<div class="aq-kpi"><div class="aq-kpi-lbl">Available / Idle Cash</div><div class="aq-kpi-val pos">{inr(tot_idle)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Whole-share residue</div></div>'
                 f'<div class="aq-kpi"><div class="aq-kpi-lbl">Total PnL (Unr + Real)</div><div class="aq-kpi-val {"pos" if tot_pnl>=0 else "neg"}">{tot_pnl:+,.2f}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Charges: {inr(tot_cost)}</div></div>'
                 f'</div>'
+                '<div class="aq-card" style="margin-top:4px;">'
+                '<div class="aq-card-hd"><span>Indian Discount Broker CNC Costing Model</span><span class="pill pill-n">28.22 BPS RT + ₹15.93 DP</span></div>'
+                '<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.7;">'
+                '<strong style="color:var(--aq-text);">Per-Order Charges Applied:</strong> Brokerage <strong>₹0</strong> (Standard Discount Broker Delivery) · '
+                'STT <strong>0.10%</strong> Buy + <strong>0.10%</strong> Sell · Stamp Duty <strong>0.015%</strong> Buy · '
+                'NSE Txn <strong>0.00297%</strong> + SEBI <strong>0.0001%</strong> + <strong>18% GST</strong> · '
+                'Spread/Slippage <strong>3 bps/leg</strong> (6 bps RT) · '
+                'CDSL DP Charge <strong style="color:var(--aq-text);">₹15.93 per SELL</strong> (₹13.50 + 18% GST). '
+                'Year-end <strong>20% STCG tax</strong> realized profit par alag se calculate hota hai.'
+                '</div></div>'
             )
 
         elif sel_idx == 4:
@@ -869,7 +879,8 @@ def render_dashboard_body(theme_choice: str) -> None:
                 '<li><strong style="color:var(--aq-text);">Rebalance Timing:</strong> NSE Calendar Month-End (3:45 PM+ IST CAS close) &rarr; next Open execution.</li>'
                 '<li><strong style="color:var(--aq-text);">Hold Winners:</strong> Continuing Top-8 stocks hold rehte hain (zero extra brokerage churn).</li>'
                 '<li><strong style="color:var(--aq-text);">Square-Off:</strong> Top-8 ya Leading Sector se girne par <code>SELL</code>, ya NIFTY &le; EMA200 par 100% Cash.</li>'
-                '<li><strong style="color:var(--aq-text);">Costs &amp; Stress Proof:</strong> 28.2 bps NSE CNC + 20% STCG; 5Y post-tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>.</li></ul></div>'
+                '<li><strong style="color:var(--aq-text);">Discount Broker Costing:</strong> <strong>₹0 Brokerage</strong> (CNC) + <strong>0.10% STT</strong> (Buy &amp; Sell) + <strong>0.015% Stamp</strong> (Buy) + NSE/SEBI/18% GST + <strong>3 bps/leg slippage</strong> (<strong>28.22 bps RT</strong>) + <strong>₹15.93 CDSL DP</strong> per exited SELL (~₹86.50 total / ~34.6 bps on ₹25k).</li>'
+                '<li><strong style="color:var(--aq-text);">Tax &amp; 5Y Proof:</strong> Year-end <strong>20% STCG</strong>; verified 5Y post-tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>.</li></ul></div>'
                 '</div>'
             )
 

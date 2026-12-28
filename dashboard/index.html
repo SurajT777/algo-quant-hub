@@ -593,8 +593,8 @@
             <li><strong>Rebalance Timing:</strong> NSE Calendar Month-End (<code>3:45 PM+ IST</code> CAS close ke baad) — next trading day Open par execution.</li>
             <li><strong>Hold Continuing Winners:</strong> Jo stocks naye Top-8 mein bane rahein unhe hold rakhte hain (zero extra brokerage churn).</li>
             <li><strong>Rotate Out / Square-Off:</strong> Jo stock Top-8 ya Leading Sector se bahar jaaye wo <code>SELL</code> hota hai; agar <code>NIFTY &lt;= EMA(200)</code> toh poora portfolio square-off hokar Cash mein jaata hai.</li>
-            <li><strong>Real Indian Friction:</strong> Har BUY + SELL par <strong>28.2 bps NSE CNC</strong> (0.10% STT each leg + stamp + exchange/SEBI + 18% GST + slippage) aur <strong>20% STCG</strong> tax modeled hai.</li>
-            <li><strong>Verified 5Y Stress Stats:</strong> Post-Tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>, Calmar <strong>2.37</strong> (Monte Carlo 95% tail DD -21.4%).</li>
+            <li><strong>Discount Broker Costing:</strong> <strong>₹0 Brokerage</strong> (CNC Delivery) + <strong>0.10% STT</strong> each leg + <strong>0.015% Stamp</strong> (Buy) + NSE/SEBI/18% GST + <strong>3 bps/leg slippage</strong> (<strong>28.22 bps RT</strong>) + <strong>₹15.93 CDSL DP</strong> per exited SELL (~₹86.50 / ~34.6 bps on ₹25k slot).</li>
+            <li><strong>Tax &amp; Verified 5Y Proof:</strong> Year-end <strong>20% STCG</strong> modeled in 5Y audit — Post-Tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>, Calmar <strong>2.37</strong> (Monte Carlo 95% tail DD -21.4%).</li>
           </ul>
         </div>
       </div>
@@ -956,6 +956,12 @@ function render(d) {
       <div class="sec-card"><div class="lbl" style="font-size:11px;color:var(--muted)">USED MARGIN (EQUITY CNC)</div><div style="font-size:20px;font-weight:700;margin-top:6px;">${inr(d.deployed_inr)}</div><div class="sec-stats"><span>CNC Leverage</span><span>1.0x Delivery</span></div></div>
       <div class="sec-card lead"><div class="lbl" style="font-size:11px;color:var(--muted)">AVAILABLE / IDLE CASH</div><div style="font-size:20px;font-weight:700;margin-top:6px;" class="pos">${inr(d.idle_cash_inr)}</div><div class="sec-stats"><span>Whole-Share Residue</span><span>Ready for Rebalance</span></div></div>
       <div class="sec-card"><div class="lbl" style="font-size:11px;color:var(--muted)">UNREALIZED + REALIZED PNL</div><div style="font-size:20px;font-weight:700;margin-top:6px;" class="${unrealTot+realizedTot >= 0 ? 'pos':'neg'}">${inr(unrealTot + realizedTot)}</div><div class="sec-stats"><span>Charges Paid: ${inr(d.entry_charges_inr)}</span><span>Realized: ${inr(realizedTot)}</span></div></div>
+    </div>
+    <div class="sec-card" style="margin-top:12px;">
+      <div class="sec-title"><span>Indian Discount Broker CNC Costing Model</span><span class="pill pill-skip">28.22 BPS RT + ₹15.93 DP</span></div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.7;">
+        <strong>Applied Schedule:</strong> Brokerage <strong>₹0</strong> (CNC Delivery) · STT <strong>0.10%</strong> Buy + <strong>0.10%</strong> Sell · Stamp <strong>0.015%</strong> Buy · NSE Txn <strong>0.00297%</strong> + SEBI <strong>0.0001%</strong> + <strong>18% GST</strong> · Slippage <strong>3 bps/leg</strong> (6 bps RT) · <strong>CDSL DP ₹15.93 per SELL</strong> (₹13.50 + 18% GST). Year-end <strong>20% STCG tax</strong> realized profit par alag se calculate hota hai.
+      </div>
     </div>`;
 
   // Signals Table
