@@ -1024,9 +1024,11 @@ function render(d) {
       <div class="sec-card"><div class="lbl" style="font-size:11px;color:var(--muted)">UNREALIZED + REALIZED PNL</div><div style="font-size:20px;font-weight:700;margin-top:6px;" class="${unrealTot+realizedTot >= 0 ? 'pos':'neg'}">${inr(unrealTot + realizedTot)}</div><div class="sec-stats"><span>Charges Paid: ${inr(d.entry_charges_inr)}</span><span>Realized: ${inr(realizedTot)}</span></div></div>
     </div>
     <div class="sec-card" style="margin-top:12px;">
-      <div class="sec-title"><span>Indian Discount Broker CNC Costing Model</span><span class="pill pill-skip">28.22 BPS RT + ₹15.93 DP</span></div>
+      <div class="sec-title"><span>Separate Pool Allocation &amp; Broker Costing</span><span class="pill pill-buy">STRICT CAPITAL ISOLATION</span></div>
       <div style="font-size:12px;color:var(--muted);line-height:1.7;">
-        <strong>Applied Schedule:</strong> Brokerage <strong>₹0</strong> (CNC Delivery) · STT <strong>0.10%</strong> Buy + <strong>0.10%</strong> Sell · Stamp <strong>0.015%</strong> Buy · NSE Txn <strong>0.00297%</strong> + SEBI <strong>0.0001%</strong> + <strong>18% GST</strong> · Slippage <strong>3 bps/leg</strong> (6 bps RT) · <strong>CDSL DP ₹15.93 per SELL</strong> (₹13.50 + 18% GST). Year-end <strong>20% STCG tax</strong> realized profit par alag se calculate hota hai.
+        <strong>Pools:</strong> Stocks (Cash FPI 150) <strong>₹2,00,000</strong> · Options (Hedged Margin Pool) <strong>₹1,00,000</strong> (0% Naked) · ETFs / MF <strong>₹0</strong> (editable in Cloud <em>Money</em> tab).<br>
+        <strong>Equity CNC Costing:</strong> Brokerage <strong>₹0</strong> · STT <strong>0.10%</strong> Buy+Sell · Stamp <strong>0.015%</strong> Buy · NSE/SEBI/18% GST · Slippage <strong>3 bps/leg</strong> · <strong>CDSL DP ₹15.93 per SELL</strong> (+ Year-end <strong>20% STCG</strong>).<br>
+        <strong>Options F&amp;O Costing:</strong> Brokerage <strong>₹20/leg</strong> · STT <strong>0.10%</strong> sell premium · NSE <strong>0.03503%</strong> · Stamp <strong>0.003%</strong> Buy · 18% GST + slippage.
       </div>
     </div>`;
 

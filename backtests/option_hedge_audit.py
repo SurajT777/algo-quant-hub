@@ -117,7 +117,7 @@ def _round50(px: float) -> float:
     return round(px / 50.0) * 50.0
 
 
-def run_6y_audit(df: pd.DataFrame, lot_size: int, manage_exits: bool = True, use_tp: bool = True) -> dict:
+def run_6y_audit(df: pd.DataFrame, lot_size: int, manage_exits: bool = True, use_tp: bool = True, wing_width: float = 300.0) -> dict:
     """Run non-overlapping 5-trading-day hedged option cycles over the last 6 years."""
     df = df.copy()
     df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
@@ -138,7 +138,6 @@ def run_6y_audit(df: pd.DataFrame, lot_size: int, manage_exits: bool = True, use
 
     i = start_idx
     n = len(df)
-    wing_width = 300.0  # Strictly capped max spread risk = 300 pts (₹19,500 gross/lot at lot 65)
 
     while i + 5 < n:
         # Strict t-1 signals (Zero Lookahead)
