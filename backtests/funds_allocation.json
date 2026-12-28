@@ -1,7 +1,5 @@
 {
   "stocks_cash_inr": 200000.0,
-  "options_hedged_inr": 100000.0,
-  "etfs_inr": 0.0,
-  "mutual_funds_inr": 0.0,
-  "notes": "Strict capital isolation: Cash FPI 150 (₹2L) and Hedged Options (₹1L) pools never mix."
+  "options_hedged_inr": 400000.0,
+  "notes": "Strict capital isolation: Stocks Cash FPI 150 (₹2,00,000) and Hedged Options (₹4,00,000) pools & ledgers never mix."
 }

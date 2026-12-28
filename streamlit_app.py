@@ -1,9 +1,9 @@
-"""Cloud Multi-Asset Finance Terminal for Streamlit Community Cloud.
+"""Cloud Finance Terminal — Strictly Isolated Stocks (Cash) & Options (0% Naked).
 
-Clean broker-grade navigation matching user layout:
+Navigation:
 - Primary Tabs: Home | Portfolio | Positions | Orders | Money
-- Portfolio Asset Filter: All | Stocks | Options (0% Naked) | ETFs | Mutual Fund
-- Strict Capital & Ledger Separation: Stocks (Cash FPI 150) vs Options (Hedged)
+- Asset Classes: ONLY Stocks (Cash FPI 150) & Options (0% Naked Hedged)
+- Strict Capital & Ledger Separation: Stocks Pool (₹2L) & Options Pool (₹4L)
 """
 
 from datetime import date, datetime, timedelta
@@ -167,6 +167,13 @@ def sgn_pct(val: float) -> str:
     return f"{val:+.2f}%"
 
 
+def pill_selector(label: str, options: list[str], key: str, default_idx: int = 0) -> str:
+    if hasattr(st, "pills"):
+        sel = st.pills(label, options, default=options[default_idx], key=key, label_visibility="collapsed")
+        return sel if sel in options else options[default_idx]
+    return st.radio(label, options, index=default_idx, horizontal=True, key=key, label_visibility="collapsed")
+
+
 def inject_theme_css(theme_name: str) -> dict[str, str]:
     t = THEMES.get(theme_name, THEMES["Apple Dark"])
     toolbar_rule = (
@@ -223,58 +230,82 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
       padding: 2.8rem 0.65rem 1.4rem !important;
     }}
   }}
-  div[data-testid="stRadio"] > div {{
-    display: inline-flex !important;
-    flex-wrap: wrap !important;
-    gap: 4px !important;
+  /* Native Streamlit Pills Styling (Zero Radio Dots) */
+  [data-testid="stButtonGroup"] button {{
     background: {t['surface2']} !important;
     border: 1px solid {t['border']} !important;
+    color: {t['text']} !important;
     border-radius: 999px !important;
-    padding: 4px !important;
-    backdrop-filter: blur(18px) !important;
-  }}
-  div[data-testid="stRadio"] label,
-  div[data-testid="stRadio"] label p,
-  div[data-testid="stRadio"] label span {{
-    margin: 0 !important;
-    padding: 5px 12px !important;
-    border-radius: 999px !important;
-    cursor: pointer !important;
     font-size: 12px !important;
     font-weight: 600 !important;
+    padding: 5px 13px !important;
+  }}
+  [data-testid="stButtonGroup"] button p {{
     color: {t['text']} !important;
-    opacity: 0.74 !important;
-    white-space: nowrap !important;
-    transition: all 0.15s ease !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
   }}
-  div[data-testid="stRadio"] label p,
-  div[data-testid="stRadio"] label span {{
-    padding: 0 !important;
-    opacity: 1 !important;
-    color: inherit !important;
-  }}
-  div[data-testid="stRadio"] label:has(input:checked) {{
+  [data-testid="stButtonGroup"] button[aria-checked="true"],
+  [data-testid="stButtonGroup"] button[aria-pressed="true"],
+  [data-testid="stButtonGroup"] button[kind="pillsActive"] {{
     background: {t['accent']} !important;
+    border-color: {t['accent']} !important;
     color: #ffffff !important;
-    opacity: 1 !important;
     box-shadow: 0 3px 10px rgba(0, 113, 227, 0.28) !important;
   }}
-  div[data-testid="stRadio"] label:has(input:checked) p,
-  div[data-testid="stRadio"] label:has(input:checked) span {{
+  [data-testid="stButtonGroup"] button[aria-checked="true"] p,
+  [data-testid="stButtonGroup"] button[aria-pressed="true"] p,
+  [data-testid="stButtonGroup"] button[kind="pillsActive"] p {{
     color: #ffffff !important;
-    opacity: 1 !important;
   }}
+  /* Fallback Radio styling if older Streamlit */
   div[data-testid="stRadio"] label > div:not(:has(p)):not(:has(span)),
   div[data-testid="stRadio"] label input[type="radio"] {{
     display: none !important;
     width: 0 !important;
     height: 0 !important;
-    margin: 0 !important;
   }}
-  div[data-testid="stRadio"] p {{
-    color: inherit !important;
+  /* Selectbox & Popover Light/Dark Contrast Fix */
+  [data-testid="stSelectbox"] > div > div {{
+    background: {t['surface']} !important;
+    border: 1px solid {t['border']} !important;
+    color: {t['text']} !important;
+    border-radius: 12px !important;
+    box-shadow: {t['shadow']} !important;
+  }}
+  [data-testid="stSelectbox"] > div > div * {{
+    color: {t['text']} !important;
+  }}
+  [data-testid="stSelectbox"] svg {{
+    fill: {t['text']} !important;
+  }}
+  [data-baseweb="popover"], ul[role="listbox"] {{
+    background: {t['surface']} !important;
+    border: 1px solid {t['border']} !important;
+    color: {t['text']} !important;
+  }}
+  li[role="option"] {{
+    background: {t['surface']} !important;
+    color: {t['text']} !important;
+  }}
+  li[role="option"]:hover {{
+    background: {t['hover']} !important;
+  }}
+  [data-testid="stSelectbox"] label p, [data-testid="stNumberInput"] label p {{
+    color: {t['muted']} !important;
     font-size: 12px !important;
-    margin: 0 !important;
+    font-weight: 600 !important;
+  }}
+  [data-testid="stNumberInput"] input {{
+    background: {t['surface']} !important;
+    color: {t['text']} !important;
+    border: 1px solid {t['border']} !important;
+    border-radius: 10px !important;
+  }}
+  [data-testid="stNumberInput"] button {{
+    background: {t['surface2']} !important;
+    color: {t['text']} !important;
+    border-color: {t['border']} !important;
   }}
   [data-testid="stButton"] > button {{
     background: {t['surface']} !important;
@@ -298,22 +329,6 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     background-color: {t['accent']} !important;
     border-color: {t['accent']} !important;
   }}
-  [data-testid="stNumberInput"] input {{
-    background: {t['surface']} !important;
-    color: {t['text']} !important;
-    border: 1px solid {t['border']} !important;
-    border-radius: 10px !important;
-  }}
-  [data-testid="stNumberInput"] label p {{
-    color: {t['muted']} !important;
-    font-size: 12px !important;
-    font-weight: 600 !important;
-  }}
-  [data-testid="stSelectbox"] label p {{
-    color: {t['muted']} !important;
-    font-size: 12px !important;
-    font-weight: 600 !important;
-  }}
   .aq-ticker {{
     display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
     background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 16px;
@@ -331,10 +346,9 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     border-radius: 14px; padding: 10px 16px; margin-bottom: 14px; font-size: 12.5px; color: {t['text']};
   }}
   .aq-kpi-grid {{
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px;
   }}
-  @media (max-width: 1100px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
-  @media (max-width: 680px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @media (max-width: 1100px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
   .aq-kpi {{
     background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 18px;
     padding: 15px 18px; box-shadow: {t['shadow']}; backdrop-filter: blur(22px);
@@ -418,11 +432,11 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
 
 
 def load_funds_pools() -> dict[str, float]:
-    defaults = {"stocks_cash_inr": 200000.0, "options_hedged_inr": 100000.0, "etfs_inr": 0.0, "mutual_funds_inr": 0.0}
+    defaults = {"stocks_cash_inr": 200000.0, "options_hedged_inr": 400000.0}
     if FUNDS_JSON.exists():
         try:
             raw = json.loads(FUNDS_JSON.read_text(encoding="utf-8"))
-            defaults.update({k: float(raw.get(k, defaults[k])) for k in defaults})
+            defaults = {k: float(raw.get(k, defaults[k])) for k in defaults}
         except Exception:
             pass
     if "aq_pools" not in st.session_state:
@@ -643,7 +657,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
 
     opt_df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame()
     if opt_df.empty:
-        render_html('<div class="aq-card" style="margin-bottom:12px;color:var(--aq-muted);font-size:12.5px;">📋 <strong>Option Paper Ledger (option_paper_ledger.csv):</strong> Ready for your first weekly hedged paper trade (separate from Equity Cash capital).</div>')
+        render_html('<div class="aq-card" style="margin-bottom:12px;color:var(--aq-muted);font-size:12.5px;">📋 <strong>Option Ledger (option_paper_ledger.csv):</strong> Completely isolated from Cash Stocks ledger. Ready for weekly hedged paper trades.</div>')
 
     ema_chips = " ".join(
         f'<span class="aq-chip">EMA{p}: <strong class="{"pos" if op["spot"]>v else "neg"}">{v:,.2f}</strong></span>'
@@ -703,7 +717,6 @@ def render_dashboard_body(theme_choice: str) -> None:
     last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
     nifty_entry = float(meta.get("nifty_entry", 25280.40))
     nifty_ret = ((nifty_now / nifty_entry) - 1.0) * 100.0
-    start_cap = float(pools["stocks_cash_inr"])
     unalloc_cash = float(meta.get("unallocated_cash_inr", 0.0))
 
     reason_map = {}
@@ -751,7 +764,25 @@ def render_dashboard_body(theme_choice: str) -> None:
     alpha = port_ret - nifty_ret
     regime = "RISK-ON" if nifty_now > nifty_e200 else "RISK-OFF"
 
-    total_capital = pools["stocks_cash_inr"] + pools["options_hedged_inr"] + pools["etfs_inr"] + pools["mutual_funds_inr"]
+    # Primary Nav: Home | Portfolio | Positions | Orders | Money
+    primary_tabs = ["Home", "Portfolio", f"Positions ({len(holdings)})", f"Orders ({len(ob_df)})", "Money"]
+    sel_primary = pill_selector("PrimaryNav", primary_tabs, key="aq_primary_pill", default_idx=0)
+    p_idx = primary_tabs.index(sel_primary)
+
+    # Determine sub-view BEFORE showing ticker/rebalance alert so Options view stays 100% Cash-Rebalance-free!
+    a_idx = 0
+    pos_mode = "Stocks (Cash)"
+    ord_mode = f"Stocks Orders ({len(ob_df)})"
+    if p_idx == 1:
+        asset_opts = ["All", "Stocks (Cash)", "Options (0% Naked)"]
+        sel_asset = pill_selector("AssetClass", asset_opts, key="aq_asset_pill", default_idx=0)
+        a_idx = asset_opts.index(sel_asset)
+    elif p_idx == 2:
+        pos_mode = pill_selector("PosFilter", ["Stocks (Cash)", "Options (Hedged)"], key="aq_pos_pill", default_idx=0)
+    elif p_idx == 3:
+        ord_mode = pill_selector("OrdFilter", [f"Stocks Orders ({len(ob_df)})", f"Options Orders ({len(opt_ledger_df)})"], key="aq_ord_pill", default_idx=0)
+
+    in_options_only = (p_idx == 1 and a_idx == 2) or (p_idx == 2 and pos_mode.startswith("Options")) or (p_idx == 3 and ord_mode.startswith("Options"))
 
     brent_cls = "pill-r" if (not math.isnan(brent_now) and brent_now > 95) else "pill-g"
     vix_cls = "pill-a" if (not math.isnan(vix_now) and vix_now > 18) else "pill-g"
@@ -759,22 +790,7 @@ def render_dashboard_body(theme_choice: str) -> None:
     vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
     day_nav_pct = (tot_day_pnl / max(1.0, nav - tot_day_pnl)) * 100.0
 
-    # Top Broker Navigation Bar: Home | Portfolio | Positions | Orders | Money
-    primary_tabs = ["Home", "Portfolio", f"Positions ({len(holdings)})", f"Orders ({len(ob_df)})", "Money"]
-    if "aq_primary_idx" not in st.session_state:
-        st.session_state["aq_primary_idx"] = 0
-    sel_primary = st.radio(
-        "PrimaryNav",
-        primary_tabs,
-        index=st.session_state["aq_primary_idx"],
-        horizontal=True,
-        key="aq_primary_nav",
-        label_visibility="collapsed",
-    )
-    p_idx = primary_tabs.index(sel_primary)
-    st.session_state["aq_primary_idx"] = p_idx
-
-    # Compact Ticker Strip
+    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{days_left}d left</span></span>'
     render_html(
         f'<div class="aq-ticker">'
         f'<span class="aq-chip">FEED: <strong>{esc(feed_note)}</strong> · <span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span></span>'
@@ -782,29 +798,29 @@ def render_dashboard_body(theme_choice: str) -> None:
         f'<span class="aq-chip">Stocks MTM: <span class="{"pos" if tot_day_pnl>=0 else "neg"}">{tot_day_pnl:+,.2f} ({sgn_pct(day_nav_pct)})</span></span>'
         f'<span class="aq-chip">Brent: <strong>{brent_txt}</strong> <span class="pill {brent_cls}">{"RISK" if brent_cls=="pill-r" else "SAFE"}</span></span>'
         f'<span class="aq-chip">India VIX: <strong>{vix_txt}</strong> <span class="pill {vix_cls}">{"HIGH" if vix_cls=="pill-a" else "CALM"}</span></span>'
-        f'<span class="aq-chip">Next Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{days_left}d left</span></span>'
+        f'{rebal_chip}'
         f'</div>'
     )
 
-    if days_left <= 5:
+    if (not in_options_only) and days_left <= 5:
         msg = (
-            f"REBALANCE DUE TODAY ({rebal_dt} 3:45 PM+ IST) — Laptop se Month-End Rebalance run karke git push karein."
+            f"STOCKS (CASH) REBALANCE DUE TODAY ({rebal_dt} 3:45 PM+ IST) — Laptop se FPI 150 Month-End Rebalance run karein."
             if days_left == 0
-            else f"Upcoming Month-End Rebalance Alert ({days_left} days left) — {rebal_dt} 3:45 PM+ IST par rebalance due hai."
+            else f"Stocks (Cash) Month-End Rebalance Alert ({days_left} days left) — {rebal_dt} 3:45 PM+ IST (FPI 150 only)."
         )
-        render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">REMINDER</span></div>')
+        render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">STOCKS CASH ONLY</span></div>')
 
     # ==================== TAB 0: HOME ====================
     if p_idx == 0:
         pnl_cls = "pos" if nav_pnl >= 0 else "neg"
         alp_cls = "pos" if alpha >= 0 else "neg"
+        total_cap = pools["stocks_cash_inr"] + pools["options_hedged_inr"]
         render_html(
             f'<div class="aq-kpi-grid">'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Total Desk Allocation</div><div class="aq-kpi-val">{inr(total_capital)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Stocks {inr(pools["stocks_cash_inr"])} · Opt {inr(pools["options_hedged_inr"])}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks (Cash) NAV</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {pnl_cls}">{nav_pnl:+,.2f} ({sgn_pct(port_ret)})</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks (Cash) Ledger</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {pnl_cls}">Pool {inr(pools["stocks_cash_inr"])} · {nav_pnl:+,.2f} ({sgn_pct(port_ret)})</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)} since {esc(last_rebal)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hedged Option Pool</div><div class="aq-kpi-val">{inr(pools["options_hedged_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">0% Naked · 6Y Audit +13.53% CAGR</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">ETFs / Mutual Funds</div><div class="aq-kpi-val">{inr(pools["etfs_inr"] + pools["mutual_funds_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Reserve &amp; MF Sleeve</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Options (Hedged) Ledger</div><div class="aq-kpi-val">{inr(pools["options_hedged_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">0% Naked · 6Y Audit +13.53% CAGR</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Combined Desk Capital</div><div class="aq-kpi-val">{inr(total_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Cash {inr(pools["stocks_cash_inr"])} + Opt {inr(pools["options_hedged_inr"])}</div></div>'
             f'</div>'
         )
 
@@ -850,33 +866,21 @@ def render_dashboard_body(theme_choice: str) -> None:
         with col_main:
             _render_positions_table(holdings)
 
-    # ==================== TAB 1: PORTFOLIO (All | Stocks | Options | ETFs | Mutual Fund) ====================
+    # ==================== TAB 1: PORTFOLIO (All | Stocks | Options) ====================
     elif p_idx == 1:
-        asset_opts = ["All", "Stocks (Cash)", "Options (0% Naked)", "ETFs", "Mutual Fund"]
-        if "aq_asset_idx" not in st.session_state:
-            st.session_state["aq_asset_idx"] = 0
-        sel_asset = st.radio("AssetClass", asset_opts, index=st.session_state["aq_asset_idx"], horizontal=True, key="aq_asset_pill", label_visibility="collapsed")
-        a_idx = asset_opts.index(sel_asset)
-        st.session_state["aq_asset_idx"] = a_idx
-
         if a_idx == 0:  # All
             render_html(
-                f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));margin-top:8px;">'
-                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks (Cash FPI 150)</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {"pos" if nav_pnl>=0 else "neg"}">Base {inr(pools["stocks_cash_inr"])} · {sgn_pct(port_ret)}</div></div>'
-                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Options (Hedged Pool)</div><div class="aq-kpi-val">{inr(pools["options_hedged_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Credit Spreads &amp; Iron Condor</div></div>'
-                f'<div class="aq-kpi"><div class="aq-kpi-lbl">ETFs / Liquid Sleeve</div><div class="aq-kpi-val">{inr(pools["etfs_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTYBEES / LIQUIDBEES Ready</div></div>'
-                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Mutual Fund Sleeve</div><div class="aq-kpi-val">{inr(pools["mutual_funds_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Long-Term Core Allocation</div></div>'
+                f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(2, minmax(0, 1fr));margin-top:8px;">'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">1. Stocks (Cash FPI 150 Ledger)</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {"pos" if nav_pnl>=0 else "neg"}">Pool {inr(pools["stocks_cash_inr"])} · Deployed {inr(tot_stock)} · Idle {inr(tot_idle)} · {sgn_pct(port_ret)}</div></div>'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">2. Options (0% Naked Hedged Ledger)</div><div class="aq-kpi-val">{inr(pools["options_hedged_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Separate F&amp;O Margin Pool · Weekly Hedged Credit Spreads / Iron Condor</div></div>'
                 f'</div>'
             )
             _render_positions_table(holdings)
 
         elif a_idx == 1:  # Stocks (Cash)
             sub_opts = [f"Positions ({len(holdings)})", f"Sectors ({len(sec_df)})", f"Closed Trades ({len(hist_df)})", "Rules & Costing"]
-            if "aq_stk_sub" not in st.session_state:
-                st.session_state["aq_stk_sub"] = 0
-            s_lbl = st.radio("StocksSub", sub_opts, index=st.session_state["aq_stk_sub"], horizontal=True, key="aq_stk_pill", label_visibility="collapsed")
+            s_lbl = pill_selector("StocksSub", sub_opts, key="aq_stk_pill", default_idx=0)
             s_i = sub_opts.index(s_lbl)
-            st.session_state["aq_stk_sub"] = s_i
             if s_i == 0:
                 _render_positions_table(holdings)
             elif s_i == 1:
@@ -907,7 +911,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                     '<div class="aq-card"><div class="aq-card-hd"><span>1. Cash Stock Selection Basis</span><span class="pill pill-g">ENTRY</span></div>'
                     '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
                     '<li><strong style="color:var(--aq-text);">Universe:</strong> NIFTY INDIA FPI 150 + &ge; 252 trading days age.</li>'
-                    '<li><strong style="color:var(--aq-text);">Regime:</strong> NIFTY 50 &gt; EMA(200), warna 100% Cash / Liquid ETF.</li>'
+                    '<li><strong style="color:var(--aq-text);">Regime:</strong> NIFTY 50 &gt; EMA(200), warna 100% Cash.</li>'
                     '<li><strong style="color:var(--aq-text);">Leading Sector + Rank:</strong> Sector &gt; EMA200 &amp; RS+, ranked by 126D Ret / 63D Vol (Max 2/sector).</li></ul></div>'
                     '<div class="aq-card"><div class="aq-card-hd"><span>2. Exit &amp; Discount Broker Costing</span><span class="pill pill-a">EXIT</span></div>'
                     '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
@@ -918,27 +922,8 @@ def render_dashboard_body(theme_choice: str) -> None:
         elif a_idx == 2:  # Options (0% Naked)
             _render_options_desk(pools)
 
-        elif a_idx == 3:  # ETFs
-            render_html(
-                f'<div class="aq-card" style="margin-top:8px;">'
-                f'<div class="aq-card-hd"><span>ETFs &amp; Liquid Reserve Sleeve</span><span class="pill pill-n">ALLOCATED: {inr(pools["etfs_inr"])}</span></div>'
-                f'<div style="font-size:12.5px;color:var(--aq-muted);line-height:1.75;">'
-                f'When NIFTY enters <strong>RISK-OFF</strong> (below EMA200), FPI 150 Cash capital shifts into Liquid ETFs (e.g. <code>LIQUIDBEES</code> / <code>LIQUIDCASE</code>) or index ETFs (<code>NIFTYBEES</code> / <code>GOLDBEES</code>). Adjust ETF capital pool inside the <strong>Money</strong> tab.'
-                f'</div></div>'
-            )
-
-        elif a_idx == 4:  # Mutual Fund
-            render_html(
-                f'<div class="aq-card" style="margin-top:8px;">'
-                f'<div class="aq-card-hd"><span>Mutual Fund Sleeve</span><span class="pill pill-n">ALLOCATED: {inr(pools["mutual_funds_inr"])}</span></div>'
-                f'<div style="font-size:12.5px;color:var(--aq-muted);line-height:1.75;">'
-                f'Long-term core mutual fund allocation bucket isolated from active Cash Equity and Hedged Option Selling margins. Update allocation inside the <strong>Money</strong> tab.'
-                f'</div></div>'
-            )
-
     # ==================== TAB 2: POSITIONS ====================
     elif p_idx == 2:
-        pos_mode = st.radio("PosFilter", ["Stocks (Cash)", "Options (Hedged)"], horizontal=True, key="aq_pos_filter", label_visibility="collapsed")
         if pos_mode == "Stocks (Cash)":
             _render_positions_table(holdings)
         else:
@@ -949,7 +934,6 @@ def render_dashboard_body(theme_choice: str) -> None:
 
     # ==================== TAB 3: ORDERS ====================
     elif p_idx == 3:
-        ord_mode = st.radio("OrdFilter", [f"Stocks Orders ({len(ob_df)})", f"Options Orders ({len(opt_ledger_df)})"], horizontal=True, key="aq_ord_filter", label_visibility="collapsed")
         if ord_mode.startswith("Stocks"):
             if ob_df.empty:
                 render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No stock orders logged yet.</div>')
@@ -960,44 +944,49 @@ def render_dashboard_body(theme_choice: str) -> None:
                 ]
                 render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th></tr></thead><tbody>{"".join(otrs)}</tbody></table></div>')
         else:
-            render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">Option orders appear here once hedged option paper trades are recorded in <code>backtests/option_paper_ledger.csv</code>.</div>')
+            render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">Option orders appear separately here once hedged option trades are logged in <code>option_paper_ledger.csv</code> (zero mixing with Cash Stock orders).</div>')
 
-    # ==================== TAB 4: MONEY (SEPARATE FUNDS ALLOCATION) ====================
+    # ==================== TAB 4: MONEY (2 STRICTLY DIVIDED LEDGERS) ====================
     elif p_idx == 4:
-        render_html('<div class="aq-card" style="margin-bottom:12px;"><div class="aq-card-hd"><span>Separate Desk Capital &amp; Margin Allocation</span><span class="pill pill-g">STRICT POOL ISOLATION</span></div><div style="font-size:12.2px;color:var(--aq-muted);">Cash Stocks (FPI 150), Hedged Options, ETFs, aur Mutual Funds ke funds bilkul alag track hote hain taaki Option margin kabhi Cash Equity capital ko disturb na kare.</div></div>')
+        render_html('<div class="aq-card" style="margin-bottom:12px;"><div class="aq-card-hd"><span>Money &amp; Ledger Division — Stocks (Cash) vs Options (Hedged)</span><span class="pill pill-g">2 SEPARATE LEDGERS · ZERO MIXING</span></div><div style="font-size:12.2px;color:var(--aq-muted);">Dono strategies ke funds aur ledgers bilkul alag track hote hain: left side sirf Cash Stocks FPI 150 ka hisaab hai, right side sirf Hedged Options ka.</div></div>')
 
-        mc1, mc2, mc3, mc4 = st.columns(4, gap="small")
-        with mc1:
-            new_stk = st.number_input("Stocks (Cash FPI 150) ₹", min_value=0.0, step=25000.0, value=float(pools["stocks_cash_inr"]), key="inp_stk")
-        with mc2:
-            new_opt = st.number_input("Options (Hedged Pool) ₹", min_value=0.0, step=25000.0, value=float(pools["options_hedged_inr"]), key="inp_opt")
-        with mc3:
-            new_etf = st.number_input("ETFs Reserve ₹", min_value=0.0, step=10000.0, value=float(pools["etfs_inr"]), key="inp_etf")
-        with mc4:
-            new_mf = st.number_input("Mutual Funds ₹", min_value=0.0, step=10000.0, value=float(pools["mutual_funds_inr"]), key="inp_mf")
+        col_cash, col_opt = st.columns(2, gap="medium")
 
-        st.session_state["aq_pools"] = {
-            "stocks_cash_inr": float(new_stk),
-            "options_hedged_inr": float(new_opt),
-            "etfs_inr": float(new_etf),
-            "mutual_funds_inr": float(new_mf),
-        }
-        tot_alloc = float(new_stk + new_opt + new_etf + new_mf)
+        with col_cash:
+            new_stk = st.number_input("1. Stocks (Cash FPI 150) Allocated Capital ₹", min_value=0.0, step=25000.0, value=float(pools["stocks_cash_inr"]), key="inp_stk")
+            realized_stk = float(hist_df["Realized_PnL_INR"].sum()) if not hist_df.empty and "Realized_PnL_INR" in hist_df.columns else 0.0
+            render_html(
+                f'<div class="aq-card" style="margin-top:8px;">'
+                f'<div class="aq-card-hd"><span>Stocks (Cash) Ledger Breakdown</span><span class="pill pill-g">FPI 150 CNC</span></div>'
+                f'<div class="aq-watch-row"><span>Allocated Capital Pool</span><strong>{inr(new_stk)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Deployed in 8 Holdings</span><strong>{inr(tot_stock)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Idle Cash Balance</span><strong class="pos">{inr(tot_idle)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Unrealized + Realized P&amp;L</span><strong class="{"pos" if (nav_pnl+realized_stk)>=0 else "neg"}">{nav_pnl+realized_stk:+,.2f}</strong></div>'
+                f'<div class="aq-watch-row"><span>CNC Charges Paid</span><strong>{inr(tot_cost)}</strong></div>'
+                f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:10px;line-height:1.6;">'
+                f'<strong>Costing:</strong> ₹0 Brokerage · 0.10% STT B/S · 0.015% Stamp (Buy) · NSE/SEBI/18% GST · 3 bps/leg slippage · <strong>₹15.93 CDSL DP</strong> per SELL (+ 20% STCG).'
+                f'</div></div>'
+            )
 
-        render_html(
-            f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));margin-top:8px;">'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks (Cash) Deployed / Idle</div><div class="aq-kpi-val">{inr(tot_stock)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Pool {inr(new_stk)} · Idle Cash {inr(tot_idle)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Options Margin Pool</div><div class="aq-kpi-val">{inr(new_opt)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">0% Naked · ₹45k–₹65k / spread lot</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">ETFs + Mutual Funds</div><div class="aq-kpi-val">{inr(new_etf + new_mf)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">ETFs {inr(new_etf)} · MF {inr(new_mf)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Combined Desk Capital</div><div class="aq-kpi-val pos">{inr(tot_alloc)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Cash Friction Paid: {inr(tot_cost)}</div></div>'
-            f'</div>'
-            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">'
-            '<div class="aq-card"><div class="aq-card-hd"><span>1. Cash Equity CNC Costing</span><span class="pill pill-n">28.22 BPS RT + ₹15.93 DP</span></div>'
-            '<div style="font-size:12px;color:var(--aq-muted);line-height:1.7;">Brokerage <strong>₹0</strong> (Discount Broker CNC) · STT <strong>0.10%</strong> Buy+Sell · Stamp <strong>0.015%</strong> Buy · NSE/SEBI/18% GST · Slippage <strong>3 bps/leg</strong> · <strong>₹15.93 CDSL DP</strong> per exited SELL. Year-end <strong>20% STCG</strong>.</div></div>'
-            '<div class="aq-card"><div class="aq-card-hd"><span>2. Hedged Options F&amp;O Costing</span><span class="pill pill-n">₹20/LEG + STATUTORY</span></div>'
-            '<div style="font-size:12px;color:var(--aq-muted);line-height:1.7;">Brokerage <strong>₹20/leg</strong> (₹80 spread / ₹160 Condor RT if closed early; ₹0 exit brok on OTM expiry) · STT <strong>0.10%</strong> sell premium · NSE Txn <strong>0.03503%</strong> · Stamp <strong>0.003%</strong> buy · 18% GST + spread slippage.</div></div>'
-            '</div>'
-        )
+        with col_opt:
+            new_opt = st.number_input("2. Options (0% Naked Hedged) Allocated Capital ₹", min_value=0.0, step=25000.0, value=float(pools["options_hedged_inr"]), key="inp_opt")
+            opt_used = float(opt_ledger_df[opt_ledger_df["Status"] == "OPEN"]["Margin_Used_INR"].sum()) if not opt_ledger_df.empty and "Status" in opt_ledger_df.columns else 0.0
+            opt_realized = float(opt_ledger_df["Realized_PnL_INR"].sum()) if not opt_ledger_df.empty and "Realized_PnL_INR" in opt_ledger_df.columns else 0.0
+            opt_free = max(0.0, float(new_opt) - opt_used)
+            render_html(
+                f'<div class="aq-card" style="margin-top:8px;">'
+                f'<div class="aq-card-hd"><span>Options (Hedged) Ledger Breakdown</span><span class="pill pill-a">0% NAKED</span></div>'
+                f'<div class="aq-watch-row"><span>Allocated Option Pool</span><strong>{inr(new_opt)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Blocked Spread Margin</span><strong>{inr(opt_used)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Free Available Margin</span><strong class="pos">{inr(opt_free)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Options Realized P&amp;L</span><strong class="{"pos" if opt_realized>=0 else "neg"}">{opt_realized:+,.2f}</strong></div>'
+                f'<div class="aq-watch-row"><span>Ledger File</span><strong>option_paper_ledger.csv</strong></div>'
+                f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:10px;line-height:1.6;">'
+                f'<strong>Costing:</strong> ₹20/leg brokerage · 0.10% STT sell premium · 0.03503% NSE Txn · 0.003% Stamp (Buy) · 18% GST + slippage. Zero exit brokerage on OTM expiry.'
+                f'</div></div>'
+            )
+
+        st.session_state["aq_pools"] = {"stocks_cash_inr": float(new_stk), "options_hedged_inr": float(new_opt)}
 
 
 def main() -> None:
@@ -1005,22 +994,20 @@ def main() -> None:
         st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
         return
 
-    if "aq_theme" not in st.session_state:
-        st.session_state["aq_theme"] = "Apple Dark"
+    active_theme = st.session_state.get("aq_theme_pill") or "Apple Dark"
+    t = inject_theme_css(active_theme)
 
-    t = inject_theme_css(st.session_state["aq_theme"])
-
-    c_brand, c_th, c_auto, c_rf = st.columns([2.7, 5.0, 0.85, 0.85], gap="small")
+    c_brand, c_th, c_auto, c_rf = st.columns([2.6, 5.1, 0.85, 0.85], gap="small")
     with c_brand:
         render_html(
             f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
             f'<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
             f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal</div>'
-            f'<div style="font-size:11px;color:{t["muted"]};">Stocks · Hedged Options · ETFs</div></div>'
+            f'<div style="font-size:11px;color:{t["muted"]};">Stocks Cash · Hedged Options</div></div>'
             f'</div>'
         )
     with c_th:
-        theme_choice = st.radio("Theme", list(THEMES.keys()), horizontal=True, key="aq_theme", label_visibility="collapsed")
+        theme_choice = pill_selector("Theme", list(THEMES.keys()), key="aq_theme_pill", default_idx=0)
     with c_auto:
         auto_live = st.checkbox("Live 60s", value=True)
     with c_rf:
