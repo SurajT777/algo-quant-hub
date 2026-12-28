@@ -1,9 +1,8 @@
-"""24/7 Cloud Read-Only Live Terminal for Streamlit Community Cloud.
+"""Cloud Read-Only Live Terminal for Streamlit Community Cloud.
 
-Dhan-inspired institutional layout sized cleanly for 24-inch displays (responsive
-down to laptops & mobile), crisp Plus Jakarta Sans + Inter typography, 5 working
-themes (Dhan Dark/Light, Apple Dark/Light, Midnight OLED), and live 1m intraday
-quotes during NSE market hours (09:15-15:30 IST).
+Institutional dark/light layouts sized cleanly for 24-inch widescreen displays
+(responsive down to laptops & mobile), crisp Plus Jakarta Sans + Inter
+typography, 5 1-click themes, and live 1m intraday quotes during NSE hours.
 """
 
 from datetime import date, datetime, timedelta
@@ -35,7 +34,7 @@ st.set_page_config(
 )
 
 THEMES = {
-    "Dhan Dark": {
+    "Slate Dark": {
         "mode": "dark",
         "bg": "#11151d",
         "bg2": "#161b26",
@@ -52,7 +51,7 @@ THEMES = {
         "amber": "#f59e0b",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
-    "Dhan Light": {
+    "Crisp Light": {
         "mode": "light",
         "bg": "#f4f6f9",
         "bg2": "#edf1f5",
@@ -69,7 +68,7 @@ THEMES = {
         "amber": "#b45309",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
-    "Apple Dark Glass": {
+    "Apple Dark": {
         "mode": "dark",
         "bg": "#0a0e17",
         "bg2": "#121826",
@@ -86,7 +85,7 @@ THEMES = {
         "amber": "#ff9f0a",
         "amber_bg": "rgba(255, 159, 10, 0.15)",
     },
-    "Apple Light Glass": {
+    "Apple Light": {
         "mode": "light",
         "bg": "#eef2f7",
         "bg2": "#e5ebf3",
@@ -103,7 +102,7 @@ THEMES = {
         "amber": "#b45309",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
-    "Midnight OLED": {
+    "OLED Black": {
         "mode": "dark",
         "bg": "#000000",
         "bg2": "#0a0c10",
@@ -142,7 +141,7 @@ def sgn_pct(val: float) -> str:
 
 
 def inject_theme_css(theme_name: str) -> dict[str, str]:
-    t = THEMES.get(theme_name, THEMES["Dhan Dark"])
+    t = THEMES.get(theme_name, THEMES["Slate Dark"])
     grad = (
         "radial-gradient(at 10% 5%, rgba(37,99,235,0.08) 0px, transparent 40%), radial-gradient(at 90% 5%, rgba(34,197,94,0.06) 0px, transparent 35%)"
         if t["mode"] == "dark"
@@ -170,75 +169,79 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     --aq-amber: {t['amber']};
     --aq-amber-bg: {t['amber_bg']};
   }}
-
   html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
     background-color: {t['bg']} !important;
     background-image: {grad} !important;
     color: {t['text']} !important;
   }}
-
   [data-testid="stHeader"] {{
     background: transparent !important;
-    height: 2.2rem !important;
+    height: 2.5rem !important;
   }}
-
-  /* Full 24-inch widescreen usage + responsive padding */
+  /* Generous top clearance below Streamlit cloud bar + full 24-inch width */
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 98vw !important;
     width: 100% !important;
-    padding: 0.6rem 1.35rem 1.8rem !important;
+    padding: 3.1rem 1.4rem 1.8rem !important;
     margin: 0 auto !important;
   }}
   @media (max-width: 768px) {{
     .block-container, [data-testid="stMainBlockContainer"] {{
-      padding: 0.45rem 0.65rem 1.2rem !important;
+      padding: 2.8rem 0.65rem 1.2rem !important;
     }}
   }}
-
-  /* Selectbox & popover menu forced to match chosen theme */
-  [data-testid="stSelectbox"] > div > div {{
-    background-color: {t['card']} !important;
+  /* 1-Click Theme Segmented Pills */
+  div[data-testid="stRadio"] > div {{
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 5px !important;
+    background: {t['bg2']} !important;
     border: 1px solid {t['border']} !important;
-    border-radius: 10px !important;
-    color: {t['text']} !important;
-    font-size: 13px !important;
+    border-radius: 999px !important;
+    padding: 4px !important;
   }}
-  [data-testid="stSelectbox"] svg {{
-    fill: {t['text']} !important;
+  div[data-testid="stRadio"] label {{
+    margin: 0 !important;
+    padding: 4px 10px !important;
+    border-radius: 999px !important;
+    cursor: pointer !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    color: {t['muted']} !important;
   }}
-  [data-baseweb="popover"], ul[role="listbox"] {{
-    background-color: {t['card']} !important;
-    border: 1px solid {t['border']} !important;
-    color: {t['text']} !important;
+  div[data-testid="stRadio"] label:has(input:checked) {{
+    background: {t['accent']} !important;
+    color: #ffffff !important;
   }}
-  li[role="option"] {{
-    color: {t['text']} !important;
-    background-color: {t['card']} !important;
+  div[data-testid="stRadio"] label:has(input:checked) p {{
+    color: #ffffff !important;
   }}
-  li[role="option"]:hover {{
-    background-color: {t['card_hover']} !important;
+  div[data-testid="stRadio"] label > div:first-child {{
+    display: none !important;
   }}
-
+  div[data-testid="stRadio"] p {{
+    color: inherit !important;
+    font-size: 12px !important;
+    margin: 0 !important;
+  }}
   [data-testid="stButton"] > button {{
     background-color: {t['card']} !important;
     border: 1px solid {t['border']} !important;
     color: {t['text']} !important;
-    border-radius: 10px !important;
+    border-radius: 999px !important;
     font-weight: 600 !important;
-    font-size: 13px !important;
-    padding: 0.46rem 0.9rem !important;
+    font-size: 12.5px !important;
+    padding: 0.42rem 0.9rem !important;
   }}
   [data-testid="stButton"] > button:hover {{
     border-color: {t['accent']} !important;
     background-color: {t['card_hover']} !important;
   }}
-  [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] span {{
+  [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] span, [data-testid="stCheckbox"] p {{
     color: {t['text']} !important;
     font-size: 12.5px !important;
   }}
-
-  /* Broker Tabs */
   .stTabs [data-baseweb="tab-list"] {{
     background: transparent !important;
     border-bottom: 1px solid {t['border']} !important;
@@ -258,27 +261,10 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     border-bottom: 2px solid {t['accent']} !important;
   }}
-
-  /* Custom Dhan-style UI Blocks */
-  .aq-topbar {{
-    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 14px;
-    padding: 12px 18px; margin-bottom: 10px;
-  }}
-  .aq-brand {{ display: flex; align-items: center; gap: 12px; }}
-  .aq-logo {{
-    width: 34px; height: 34px; border-radius: 9px;
-    background: linear-gradient(135deg, {t['green']}, {t['accent']});
-    display: flex; align-items: center; justify-content: center;
-    color: #fff; font-weight: 800; font-size: 14px; font-family: 'Plus Jakarta Sans', sans-serif;
-  }}
-  .aq-title {{ font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; color: {t['text']}; }}
-  .aq-sub {{ font-size: 11.5px; color: {t['muted']}; margin-top: 1px; }}
-
   .aq-ticker {{
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
     background: {t['bg2']}; border: 1px solid {t['border']}; border-radius: 10px;
-    padding: 8px 14px; margin-bottom: 10px; font-size: 12px; font-variant-numeric: tabular-nums;
+    padding: 8px 14px; margin: 6px 0 10px; font-size: 12px; font-variant-numeric: tabular-nums;
   }}
   .aq-chip {{
     display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
@@ -290,13 +276,11 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     background: {t['amber_bg']}; border: 1px solid rgba(245,158,11,0.35); border-left: 3px solid {t['amber']};
     border-radius: 10px; padding: 9px 14px; margin-bottom: 12px; font-size: 12.5px; color: {t['text']};
   }}
-
   .aq-kpi-grid {{
     display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
   }}
   @media (max-width: 1100px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
   @media (max-width: 680px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-
   .aq-kpi {{
     background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; padding: 13px 15px;
   }}
@@ -306,7 +290,6 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     font-size: 21px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
   }}
   .aq-kpi-sub {{ font-size: 11.5px; margin-top: 3px; font-variant-numeric: tabular-nums; }}
-
   .aq-card {{
     background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; padding: 14px 16px; color: {t['text']};
   }}
@@ -319,7 +302,6 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     padding: 8px 6px; border-bottom: 1px solid {t['border']}; font-size: 12px; font-variant-numeric: tabular-nums;
   }}
   .aq-watch-row:last-child {{ border-bottom: none; }}
-
   .aq-tbl-wrap {{ overflow-x: auto; background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; }}
   table.aq-tbl {{ width: 100%; border-collapse: collapse; font-size: 12.2px; font-variant-numeric: tabular-nums; color: {t['text']}; }}
   table.aq-tbl th {{
@@ -331,7 +313,6 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   }}
   table.aq-tbl tr:hover td {{ background: {t['card_hover']}; }}
   table.aq-tbl th.num, table.aq-tbl td.num {{ text-align: right; }}
-
   .pos {{ color: {t['green']} !important; font-weight: 600; }}
   .neg {{ color: {t['red']} !important; font-weight: 600; }}
   .pill {{ display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 10.5px; font-weight: 700; }}
@@ -339,7 +320,6 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   .pill-r {{ background: {t['red_bg']}; color: {t['red']}; }}
   .pill-a {{ background: {t['amber_bg']}; color: {t['amber']}; }}
   .pill-n {{ background: {t['bg2']}; color: {t['muted']}; border: 1px solid {t['border']}; }}
-
   .aq-sec-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }}
   .aq-sec-card {{
     background: {t['card']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 11px 13px; color: {t['text']};
@@ -363,7 +343,6 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
         raw_d = raw_d.to_frame(name=tickers[0])
     raw_d.index = pd.to_datetime(raw_d.index).tz_localize(None)
 
-    # Fresh 1m intraday bars for live NSE market hours (falls back safely when closed)
     raw_1m = pd.DataFrame()
     try:
         dl_1m = yf.download(tickers, period="2d", interval="1m", progress=False, auto_adjust=True)["Close"]
@@ -382,7 +361,7 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
         last_1m_ts = raw_1m["^NSEI"].dropna().index[-1]
         if last_1m_ts.date() >= as_of_d.date():
             as_of = last_1m_ts.strftime("%Y-%m-%d")
-            feed_note = f"Intraday {last_1m_ts.strftime('%d-%b %H:%M')}"
+            feed_note = f"Live {last_1m_ts.strftime('%d-%b %H:%M')}"
 
     out: dict[str, tuple[str, float, float, float, float]] = {}
     for sym in all_syms:
@@ -463,7 +442,7 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
 
 
 def render_dashboard_body(theme_choice: str) -> None:
-    theme = inject_theme_css(theme_choice)
+    theme = THEMES.get(theme_choice, THEMES["Slate Dark"])
 
     meta = json.loads(META_JSON.read_text(encoding="utf-8")) if META_JSON.exists() else {}
     ledger_df = pd.read_csv(LEDGER_CSV)
@@ -534,7 +513,6 @@ def render_dashboard_body(theme_choice: str) -> None:
     alpha = port_ret - nifty_ret
     regime = "RISK-ON" if nifty_now > nifty_e200 else "RISK-OFF"
 
-    # Ticker Strip
     brent_cls = "pill-r" if (not math.isnan(brent_now) and brent_now > 95) else "pill-g"
     vix_cls = "pill-a" if (not math.isnan(vix_now) and vix_now > 18) else "pill-g"
     brent_txt = f"${brent_now:.2f}" if not math.isnan(brent_now) else "--"
@@ -560,7 +538,6 @@ def render_dashboard_body(theme_choice: str) -> None:
         )
         render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">REMINDER</span></div>')
 
-    # 5 KPI Cards
     pnl_cls = "pos" if nav_pnl >= 0 else "neg"
     alp_cls = "pos" if alpha >= 0 else "neg"
     render_html(
@@ -573,7 +550,6 @@ def render_dashboard_body(theme_choice: str) -> None:
         f'</div>'
     )
 
-    # 24-inch friendly proportion: compact watchlist + wide broker workspace (stacks automatically on mobile)
     col_watch, col_main = st.columns([1.0, 4.1], gap="small")
 
     with col_watch:
@@ -769,25 +745,34 @@ def main() -> None:
         st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
         return
 
-    c_brand, c_th, c_auto, c_rf = st.columns([5.8, 1.5, 1.1, 1.0], gap="small")
-    with c_th:
-        theme_choice = st.selectbox("Theme", list(THEMES.keys()), index=0, label_visibility="collapsed")
-    with c_auto:
-        auto_live = st.checkbox("Live 60s", value=True, help="Auto-refresh intraday prices every 60 seconds during live market")
-    with c_rf:
-        if st.button("🔄 Refresh LTP", use_container_width=True):
-            st.cache_data.clear()
+    if "aq_theme" not in st.session_state:
+        st.session_state["aq_theme"] = "Slate Dark"
 
-    # Render top brand header right inside c_brand using chosen theme
-    t = THEMES.get(theme_choice, THEMES["Dhan Dark"])
+    # Inject active theme CSS FIRST so every widget below renders cleanly in the chosen theme
+    t = inject_theme_css(st.session_state["aq_theme"])
+
+    c_brand, c_th, c_auto, c_rf = st.columns([3.8, 3.6, 0.9, 1.0], gap="small")
     with c_brand:
         render_html(
-            f'<div style="display:flex;align-items:center;gap:12px;padding:4px 2px;">'
-            f'<div style="width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:14px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
-            f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal · Smart Money FPI 150</div>'
-            f'<div style="font-size:11.5px;color:{t["muted"]};">24/7 Cloud MTM · Live 1m Intraday + 24" Widescreen Responsive</div></div>'
+            f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
+            f'<div style="width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
+            f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:16.5px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal · FPI 150</div>'
+            f'<div style="font-size:11px;color:{t["muted"]};">Smart Money Portfolio Desk</div></div>'
             f'</div>'
         )
+    with c_th:
+        theme_choice = st.radio(
+            "Theme",
+            list(THEMES.keys()),
+            horizontal=True,
+            key="aq_theme",
+            label_visibility="collapsed",
+        )
+    with c_auto:
+        auto_live = st.checkbox("Live 60s", value=True, help="Auto-refresh intraday prices every 60s")
+    with c_rf:
+        if st.button("🔄 Refresh", use_container_width=True):
+            st.cache_data.clear()
 
     if auto_live and hasattr(st, "fragment"):
         @st.fragment(run_every=60)
