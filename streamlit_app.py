@@ -189,10 +189,23 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
   }}
   [data-testid="stHeader"] {{
+    position: absolute !important;
+    top: 0 !important;
     background: transparent !important;
-    height: 2.4rem !important;
+    height: 2.5rem !important;
   }}
-  {"[data-testid='stToolbar'] { background: rgba(23, 28, 39, 0.88) !important; border-radius: 999px !important; padding: 2px 10px !important; top: 6px !important; right: 14px !important; } [data-testid='stToolbar'] button, [data-testid='stToolbar'] span, [data-testid='stToolbar'] svg { color: #f5f5f7 !important; fill: #f5f5f7 !important; }" if t["mode"] == "light" else "[data-testid='stToolbar'] button, [data-testid='stToolbar'] span, [data-testid='stToolbar'] svg { color: #f5f5f7 !important; }"}
+  [data-testid="stToolbar"] {{
+    position: absolute !important;
+    top: 6px !important;
+    right: 14px !important;
+    left: auto !important;
+    width: auto !important;
+    {"background: rgba(23, 28, 39, 0.88) !important; border-radius: 999px !important; padding: 2px 10px !important;" if t["mode"] == "light" else "background: transparent !important;"}
+  }}
+  [data-testid="stToolbar"] button, [data-testid="stToolbar"] span, [data-testid="stToolbar"] svg {{
+    color: #f5f5f7 !important;
+    {"fill: #f5f5f7 !important;" if t["mode"] == "light" else ""}
+  }}
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 97.5vw !important;
     width: 100% !important;
