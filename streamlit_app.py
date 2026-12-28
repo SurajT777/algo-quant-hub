@@ -1,8 +1,8 @@
-"""Cloud Read-Only Live Terminal for Streamlit Community Cloud.
+"""Cloud Read-Only Finance Terminal for Streamlit Community Cloud.
 
-Institutional dark/light layouts sized cleanly for 24-inch widescreen displays
-(responsive down to laptops & mobile), crisp Plus Jakarta Sans + Inter
-typography, 5 1-click themes, and live 1m intraday quotes during NSE hours.
+Apple-inspired spatial finance UI: zero spreadsheet gridlines, floating squircle
+glass cards, area-gradient performance curve, live 1m intraday NSE quotes,
+24-inch widescreen + mobile responsive layout, and 5 seamless light/dark themes.
 """
 
 from datetime import date, datetime, timedelta
@@ -34,90 +34,105 @@ st.set_page_config(
 )
 
 THEMES = {
-    "Slate Dark": {
-        "mode": "dark",
-        "bg": "#11151d",
-        "bg2": "#161b26",
-        "card": "#181e29",
-        "card_hover": "#1f2735",
-        "border": "#262f40",
-        "text": "#eef2f6",
-        "muted": "#8b97ab",
-        "accent": "#2563eb",
-        "green": "#22c55e",
-        "green_bg": "rgba(34, 197, 94, 0.14)",
-        "red": "#ef4444",
-        "red_bg": "rgba(239, 68, 68, 0.14)",
-        "amber": "#f59e0b",
-        "amber_bg": "rgba(245, 158, 11, 0.14)",
-    },
-    "Crisp Light": {
-        "mode": "light",
-        "bg": "#f4f6f9",
-        "bg2": "#edf1f5",
-        "card": "#ffffff",
-        "card_hover": "#f8fafc",
-        "border": "#dce3ec",
-        "text": "#0f172a",
-        "muted": "#5b6779",
-        "accent": "#0071e3",
-        "green": "#15803d",
-        "green_bg": "rgba(22, 163, 74, 0.12)",
-        "red": "#dc2626",
-        "red_bg": "rgba(220, 38, 38, 0.10)",
-        "amber": "#b45309",
-        "amber_bg": "rgba(245, 158, 11, 0.14)",
-    },
     "Apple Dark": {
         "mode": "dark",
-        "bg": "#0a0e17",
-        "bg2": "#121826",
-        "card": "rgba(24, 30, 46, 0.86)",
-        "card_hover": "rgba(34, 42, 64, 0.94)",
-        "border": "rgba(255, 255, 255, 0.13)",
+        "bg": "#0b0e14",
+        "mesh": "radial-gradient(at 14% 6%, rgba(10,132,255,0.14) 0px, transparent 42%), radial-gradient(at 86% 8%, rgba(48,209,88,0.09) 0px, transparent 38%)",
+        "surface": "rgba(23, 28, 39, 0.84)",
+        "surface2": "rgba(31, 38, 53, 0.72)",
+        "hover": "rgba(255, 255, 255, 0.04)",
+        "border": "rgba(255, 255, 255, 0.10)",
+        "row_border": "rgba(255, 255, 255, 0.06)",
+        "shadow": "0 14px 36px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08)",
         "text": "#f5f5f7",
         "muted": "#98a2b3",
         "accent": "#0a84ff",
         "green": "#30d158",
-        "green_bg": "rgba(48, 209, 88, 0.14)",
+        "green_bg": "rgba(48, 209, 88, 0.15)",
         "red": "#ff453a",
-        "red_bg": "rgba(255, 69, 58, 0.14)",
+        "red_bg": "rgba(255, 69, 58, 0.15)",
         "amber": "#ff9f0a",
         "amber_bg": "rgba(255, 159, 10, 0.15)",
     },
     "Apple Light": {
         "mode": "light",
-        "bg": "#eef2f7",
-        "bg2": "#e5ebf3",
-        "card": "rgba(255, 255, 255, 0.92)",
-        "card_hover": "#ffffff",
-        "border": "rgba(15, 23, 42, 0.10)",
+        "bg": "#f5f5f7",
+        "mesh": "radial-gradient(at 14% 6%, rgba(0,113,227,0.09) 0px, transparent 45%), radial-gradient(at 86% 8%, rgba(22,163,74,0.07) 0px, transparent 40%)",
+        "surface": "rgba(255, 255, 255, 0.88)",
+        "surface2": "rgba(241, 244, 249, 0.90)",
+        "hover": "rgba(0, 113, 227, 0.04)",
+        "border": "rgba(15, 23, 42, 0.08)",
+        "row_border": "rgba(15, 23, 42, 0.055)",
+        "shadow": "0 12px 32px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95)",
         "text": "#1d1d1f",
         "muted": "#6e6e73",
         "accent": "#0071e3",
         "green": "#15803d",
-        "green_bg": "rgba(22, 156, 61, 0.12)",
-        "red": "#d72c20",
-        "red_bg": "rgba(215, 44, 32, 0.11)",
+        "green_bg": "rgba(22, 163, 74, 0.12)",
+        "red": "#dc2626",
+        "red_bg": "rgba(220, 38, 38, 0.11)",
         "amber": "#b45309",
         "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
-    "OLED Black": {
+    "Slate Pro": {
         "mode": "dark",
-        "bg": "#000000",
-        "bg2": "#0a0c10",
-        "card": "#101217",
-        "card_hover": "#181b23",
-        "border": "#222733",
-        "text": "#fafafa",
-        "muted": "#8e8e93",
-        "accent": "#38bdf8",
+        "bg": "#11151d",
+        "mesh": "radial-gradient(at 10% 5%, rgba(59,130,246,0.10) 0px, transparent 42%)",
+        "surface": "#181e29",
+        "surface2": "#1d2432",
+        "hover": "rgba(255, 255, 255, 0.035)",
+        "border": "#263042",
+        "row_border": "rgba(255, 255, 255, 0.06)",
+        "shadow": "0 10px 28px rgba(0, 0, 0, 0.28)",
+        "text": "#eef2f6",
+        "muted": "#8b97ab",
+        "accent": "#3b82f6",
         "green": "#22c55e",
         "green_bg": "rgba(34, 197, 94, 0.14)",
         "red": "#ef4444",
         "red_bg": "rgba(239, 68, 68, 0.14)",
         "amber": "#f59e0b",
+        "amber_bg": "rgba(245, 158, 11, 0.14)",
+    },
+    "Cupertino Frost": {
+        "mode": "light",
+        "bg": "#e9eff7",
+        "mesh": "radial-gradient(at 15% 8%, rgba(14,165,233,0.16) 0px, transparent 45%), radial-gradient(at 88% 10%, rgba(99,102,241,0.11) 0px, transparent 42%)",
+        "surface": "rgba(255, 255, 255, 0.78)",
+        "surface2": "rgba(238, 244, 252, 0.88)",
+        "hover": "rgba(2, 132, 199, 0.05)",
+        "border": "rgba(148, 163, 184, 0.28)",
+        "row_border": "rgba(15, 23, 42, 0.06)",
+        "shadow": "0 14px 34px rgba(30, 64, 175, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96)",
+        "text": "#0f172a",
+        "muted": "#475569",
+        "accent": "#0284c7",
+        "green": "#059669",
+        "green_bg": "rgba(5, 150, 105, 0.12)",
+        "red": "#dc2626",
+        "red_bg": "rgba(220, 38, 38, 0.10)",
+        "amber": "#b45309",
         "amber_bg": "rgba(245, 158, 11, 0.15)",
+    },
+    "OLED Black": {
+        "mode": "dark",
+        "bg": "#000000",
+        "mesh": "radial-gradient(at 20% 0%, rgba(56,189,248,0.11) 0px, transparent 40%)",
+        "surface": "#0e1015",
+        "surface2": "#151820",
+        "hover": "rgba(255, 255, 255, 0.04)",
+        "border": "rgba(255, 255, 255, 0.11)",
+        "row_border": "rgba(255, 255, 255, 0.06)",
+        "shadow": "0 16px 40px rgba(0, 0, 0, 0.70)",
+        "text": "#fafafa",
+        "muted": "#8e8e93",
+        "accent": "#38bdf8",
+        "green": "#30d158",
+        "green_bg": "rgba(48, 209, 88, 0.15)",
+        "red": "#ff453a",
+        "red_bg": "rgba(255, 69, 58, 0.15)",
+        "amber": "#ff9f0a",
+        "amber_bg": "rgba(255, 159, 10, 0.15)",
     },
 }
 
@@ -141,24 +156,21 @@ def sgn_pct(val: float) -> str:
 
 
 def inject_theme_css(theme_name: str) -> dict[str, str]:
-    t = THEMES.get(theme_name, THEMES["Slate Dark"])
-    grad = (
-        "radial-gradient(at 10% 5%, rgba(37,99,235,0.08) 0px, transparent 40%), radial-gradient(at 90% 5%, rgba(34,197,94,0.06) 0px, transparent 35%)"
-        if t["mode"] == "dark"
-        else "radial-gradient(at 10% 5%, rgba(0,113,227,0.07) 0px, transparent 42%), radial-gradient(at 90% 5%, rgba(22,163,74,0.05) 0px, transparent 36%)"
-    )
+    t = THEMES.get(theme_name, THEMES["Apple Dark"])
     css = f"""
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-<style id="aq-dynamic-theme">
+<style id="aq-apple-theme">
   :root {{
     color-scheme: {t['mode']};
     --aq-bg: {t['bg']};
-    --aq-bg2: {t['bg2']};
-    --aq-card: {t['card']};
-    --aq-hover: {t['card_hover']};
+    --aq-surface: {t['surface']};
+    --aq-surface2: {t['surface2']};
+    --aq-hover: {t['hover']};
     --aq-border: {t['border']};
+    --aq-row-border: {t['row_border']};
+    --aq-shadow: {t['shadow']};
     --aq-text: {t['text']};
     --aq-muted: {t['muted']};
     --aq-accent: {t['accent']};
@@ -170,49 +182,52 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     --aq-amber-bg: {t['amber_bg']};
   }}
   html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif !important;
     background-color: {t['bg']} !important;
-    background-image: {grad} !important;
+    background-image: {t['mesh']} !important;
+    background-attachment: fixed !important;
     color: {t['text']} !important;
   }}
   [data-testid="stHeader"] {{
     background: transparent !important;
-    height: 2.5rem !important;
+    height: 2.4rem !important;
   }}
-  /* Generous top clearance below Streamlit cloud bar + full 24-inch width */
   .block-container, [data-testid="stMainBlockContainer"] {{
-    max-width: 98vw !important;
+    max-width: 97.5vw !important;
     width: 100% !important;
-    padding: 3.1rem 1.4rem 1.8rem !important;
+    padding: 3.1rem 1.5rem 2rem !important;
     margin: 0 auto !important;
   }}
   @media (max-width: 768px) {{
     .block-container, [data-testid="stMainBlockContainer"] {{
-      padding: 2.8rem 0.65rem 1.2rem !important;
+      padding: 2.8rem 0.65rem 1.4rem !important;
     }}
   }}
-  /* 1-Click Theme Segmented Pills */
+  /* Theme Segmented Capsule */
   div[data-testid="stRadio"] > div {{
-    display: flex !important;
+    display: inline-flex !important;
     flex-wrap: wrap !important;
-    gap: 5px !important;
-    background: {t['bg2']} !important;
+    gap: 4px !important;
+    background: {t['surface2']} !important;
     border: 1px solid {t['border']} !important;
     border-radius: 999px !important;
     padding: 4px !important;
+    backdrop-filter: blur(18px) !important;
   }}
   div[data-testid="stRadio"] label {{
     margin: 0 !important;
-    padding: 4px 10px !important;
+    padding: 5px 12px !important;
     border-radius: 999px !important;
     cursor: pointer !important;
     font-size: 12px !important;
     font-weight: 600 !important;
     color: {t['muted']} !important;
+    transition: all 0.15s ease !important;
   }}
   div[data-testid="stRadio"] label:has(input:checked) {{
     background: {t['accent']} !important;
     color: #ffffff !important;
+    box-shadow: 0 3px 10px rgba(0, 113, 227, 0.28) !important;
   }}
   div[data-testid="stRadio"] label:has(input:checked) p {{
     color: #ffffff !important;
@@ -226,106 +241,170 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     margin: 0 !important;
   }}
   [data-testid="stButton"] > button {{
-    background-color: {t['card']} !important;
+    background: {t['surface']} !important;
     border: 1px solid {t['border']} !important;
     color: {t['text']} !important;
     border-radius: 999px !important;
     font-weight: 600 !important;
     font-size: 12.5px !important;
-    padding: 0.42rem 0.9rem !important;
+    padding: 0.42rem 0.95rem !important;
+    box-shadow: {t['shadow']} !important;
   }}
   [data-testid="stButton"] > button:hover {{
     border-color: {t['accent']} !important;
-    background-color: {t['card_hover']} !important;
   }}
   [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] span, [data-testid="stCheckbox"] p {{
     color: {t['text']} !important;
     font-size: 12.5px !important;
+    font-weight: 500 !important;
   }}
+  /* Force Apple Segmented Tabs to have crisp visible text in BOTH Light and Dark themes */
   .stTabs [data-baseweb="tab-list"] {{
-    background: transparent !important;
-    border-bottom: 1px solid {t['border']} !important;
-    gap: 18px !important;
+    display: inline-flex !important;
     flex-wrap: wrap !important;
+    gap: 5px !important;
+    background: {t['surface2']} !important;
+    border: 1px solid {t['border']} !important;
+    border-radius: 16px !important;
+    padding: 5px !important;
+    margin-bottom: 12px !important;
+    border-bottom: 1px solid {t['border']} !important;
   }}
   .stTabs [data-baseweb="tab"] {{
     background: transparent !important;
+    border-radius: 11px !important;
+    padding: 7px 14px !important;
+    border: none !important;
+    height: auto !important;
+  }}
+  .stTabs [data-baseweb="tab"],
+  .stTabs [data-baseweb="tab"] p,
+  .stTabs [data-baseweb="tab"] span {{
     color: {t['muted']} !important;
     font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important;
     font-weight: 600 !important;
-    font-size: 13.5px !important;
-    padding: 8px 4px 10px !important;
-    border-radius: 0 !important;
+    font-size: 12.5px !important;
   }}
   .stTabs [aria-selected="true"] {{
-    color: {t['text']} !important;
-    border-bottom: 2px solid {t['accent']} !important;
+    background: {t['surface']} !important;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.09) !important;
+    border-bottom: none !important;
   }}
+  .stTabs [aria-selected="true"],
+  .stTabs [aria-selected="true"] p,
+  .stTabs [aria-selected="true"] span {{
+    color: {t['text']} !important;
+  }}
+  .stTabs [data-baseweb="tab-highlight"] {{
+    display: none !important;
+  }}
+  /* Floating Glass Cards & Ticker Strip */
   .aq-ticker {{
-    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-    background: {t['bg2']}; border: 1px solid {t['border']}; border-radius: 10px;
-    padding: 8px 14px; margin: 6px 0 10px; font-size: 12px; font-variant-numeric: tabular-nums;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 16px;
+    padding: 9px 14px; margin: 8px 0 12px; font-size: 12px; font-variant-numeric: tabular-nums;
+    box-shadow: {t['shadow']}; backdrop-filter: blur(22px);
   }}
   .aq-chip {{
     display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
-    border-radius: 7px; font-weight: 600; font-size: 11.5px;
-    border: 1px solid {t['border']}; background: {t['card']}; color: {t['text']};
+    border-radius: 999px; font-weight: 600; font-size: 11.5px;
+    background: {t['surface2']}; border: 1px solid {t['border']}; color: {t['text']};
   }}
   .aq-alert {{
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
-    background: {t['amber_bg']}; border: 1px solid rgba(245,158,11,0.35); border-left: 3px solid {t['amber']};
-    border-radius: 10px; padding: 9px 14px; margin-bottom: 12px; font-size: 12.5px; color: {t['text']};
+    background: {t['amber_bg']}; border: 1px solid rgba(245,158,11,0.35);
+    border-radius: 14px; padding: 10px 16px; margin-bottom: 14px; font-size: 12.5px; color: {t['text']};
   }}
   .aq-kpi-grid {{
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px;
   }}
   @media (max-width: 1100px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
   @media (max-width: 680px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
   .aq-kpi {{
-    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; padding: 13px 15px;
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 18px;
+    padding: 15px 18px; box-shadow: {t['shadow']}; backdrop-filter: blur(22px);
   }}
-  .aq-kpi-lbl {{ font-size: 11px; color: {t['muted']}; font-weight: 500; }}
+  .aq-kpi-lbl {{ font-size: 11px; color: {t['muted']}; font-weight: 600; letter-spacing: 0.02em; }}
   .aq-kpi-val {{
     font-family: 'Plus Jakarta Sans', 'Inter', sans-serif; color: {t['text']};
-    font-size: 21px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+    font-size: 22px; font-weight: 700; margin-top: 5px; letter-spacing: -0.025em; font-variant-numeric: tabular-nums;
   }}
-  .aq-kpi-sub {{ font-size: 11.5px; margin-top: 3px; font-variant-numeric: tabular-nums; }}
+  .aq-kpi-sub {{ font-size: 12px; margin-top: 4px; font-variant-numeric: tabular-nums; }}
   .aq-card {{
-    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; padding: 14px 16px; color: {t['text']};
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 18px;
+    padding: 16px 18px; color: {t['text']}; box-shadow: {t['shadow']}; backdrop-filter: blur(22px);
   }}
   .aq-card-hd {{
-    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; font-weight: 700; color: {t['text']};
-    margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
+    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13.5px; font-weight: 700; color: {t['text']};
+    margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;
   }}
+  .aq-charts-row {{
+    display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; margin-bottom: 14px;
+  }}
+  @media (max-width: 980px) {{ .aq-charts-row {{ grid-template-columns: 1fr; }} }}
+  .aq-bar-row {{
+    display: grid; grid-template-columns: 105px 1fr 78px; align-items: center; gap: 10px;
+    margin-bottom: 9px; font-size: 12px; font-variant-numeric: tabular-nums;
+  }}
+  .aq-bar-track {{
+    height: 8px; background: {t['surface2']}; border-radius: 999px; overflow: hidden;
+  }}
+  .aq-bar-fill {{ height: 100%; border-radius: 999px; }}
   .aq-watch-row {{
     display: flex; justify-content: space-between; align-items: center;
-    padding: 8px 6px; border-bottom: 1px solid {t['border']}; font-size: 12px; font-variant-numeric: tabular-nums;
+    padding: 9px 4px; border-bottom: 1px solid {t['row_border']}; font-size: 12.2px; font-variant-numeric: tabular-nums;
   }}
   .aq-watch-row:last-child {{ border-bottom: none; }}
-  .aq-tbl-wrap {{ overflow-x: auto; background: {t['card']}; border: 1px solid {t['border']}; border-radius: 12px; }}
-  table.aq-tbl {{ width: 100%; border-collapse: collapse; font-size: 12.2px; font-variant-numeric: tabular-nums; color: {t['text']}; }}
-  table.aq-tbl th {{
-    text-align: left; padding: 10px 11px; font-size: 11px; font-weight: 600;
-    color: {t['muted']}; border-bottom: 1px solid {t['border']}; white-space: nowrap; background: {t['bg2']};
+  /* Kill ALL Streamlit Markdown Excel-style vertical cell borders */
+  .aq-tbl-wrap {{
+    overflow-x: auto; background: {t['surface']}; border: 1px solid {t['border']};
+    border-radius: 18px; padding: 6px 12px; box-shadow: {t['shadow']}; backdrop-filter: blur(22px);
   }}
-  table.aq-tbl td {{
-    padding: 10px 11px; border-bottom: 1px solid {t['border']}; white-space: nowrap; color: {t['text']};
+  [data-testid="stMarkdownContainer"] table.aq-tbl {{
+    width: 100% !important; border-collapse: collapse !important; border: none !important;
+    font-size: 12.5px !important; font-variant-numeric: tabular-nums; color: {t['text']} !important;
+    margin: 0 !important; background: transparent !important;
   }}
-  table.aq-tbl tr:hover td {{ background: {t['card_hover']}; }}
-  table.aq-tbl th.num, table.aq-tbl td.num {{ text-align: right; }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl tr,
+  [data-testid="stMarkdownContainer"] table.aq-tbl thead,
+  [data-testid="stMarkdownContainer"] table.aq-tbl tbody {{
+    border: none !important; background: transparent !important;
+  }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl th {{
+    text-align: left !important; padding: 11px 10px !important; font-size: 11px !important; font-weight: 600 !important;
+    color: {t['muted']} !important; text-transform: uppercase; letter-spacing: 0.04em;
+    border: none !important; border-bottom: 1px solid {t['border']} !important;
+    background: transparent !important; white-space: nowrap !important;
+  }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl td {{
+    padding: 12px 10px !important; border: none !important;
+    border-bottom: 1px solid {t['row_border']} !important;
+    background: transparent !important; white-space: nowrap !important; color: {t['text']} !important;
+  }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl tbody tr:last-child td {{
+    border-bottom: none !important;
+  }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl tbody tr:hover td {{
+    background: {t['hover']} !important;
+  }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl th.num,
+  [data-testid="stMarkdownContainer"] table.aq-tbl td.num {{
+    text-align: right !important;
+  }}
   .pos {{ color: {t['green']} !important; font-weight: 600; }}
   .neg {{ color: {t['red']} !important; font-weight: 600; }}
-  .pill {{ display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 10.5px; font-weight: 700; }}
+  .pill {{ display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }}
   .pill-g {{ background: {t['green_bg']}; color: {t['green']}; }}
   .pill-r {{ background: {t['red_bg']}; color: {t['red']}; }}
   .pill-a {{ background: {t['amber_bg']}; color: {t['amber']}; }}
-  .pill-n {{ background: {t['bg2']}; color: {t['muted']}; border: 1px solid {t['border']}; }}
-  .aq-sec-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }}
+  .pill-n {{ background: {t['surface2']}; color: {t['muted']}; border: 1px solid {t['border']}; }}
+  .aq-sec-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 11px; }}
   .aq-sec-card {{
-    background: {t['card']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 11px 13px; color: {t['text']};
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 16px;
+    padding: 13px 15px; color: {t['text']}; box-shadow: {t['shadow']};
   }}
-  .aq-sec-card.lead {{ border-color: rgba(34,197,94,0.45); background: {t['green_bg']}; }}
-  .aq-sec-card.lag {{ border-color: rgba(239,68,68,0.32); background: {t['red_bg']}; }}
+  .aq-sec-card.lead {{ border-color: rgba(48,209,88,0.42); background: {t['green_bg']}; }}
+  .aq-sec-card.lag {{ border-color: rgba(255,69,58,0.28); background: {t['red_bg']}; }}
 </style>
 """
     render_html(css)
@@ -334,7 +413,7 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
-    """Fetch 15mo daily closes (EMA200 + Prev Close) + 2d 1m intraday overlay for live market LTPs."""
+    """Fetch 15mo daily closes (EMA200 + Prev Close) + 2d 1m intraday overlay."""
     all_syms = list(dict.fromkeys(list(symbols) + ["^NSEI", "BZ=F", "^INDIAVIX"]))
     tickers = [s if (s.startswith("^") or "=" in s) else f"{s}.NS" for s in all_syms]
 
@@ -411,7 +490,7 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
     pts_p = nav_df["Port_Ret_Pct"].astype(float).tolist()
     pts_n = nav_df["NIFTY_Ret_Pct"].astype(float).tolist()
     dates = [str(d)[5:10] for d in nav_df["Date"].tolist()]
-    W, H, pL, pR, pT, pB = 900, 195, 52, 24, 16, 26
+    W, H, pL, pR, pT, pB = 720, 175, 48, 22, 16, 26
     vals = pts_p + pts_n + [0.0]
     min_y, max_y = min(vals), max(vals)
     if max_y - min_y < 0.5:
@@ -426,15 +505,22 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
 
     path_p = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_p))
     path_n = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_n))
+    base_y = H - pB
+    area_p = f"{path_p} L{xpos(len(pts_p)-1):.1f},{base_y:.1f} L{xpos(0):.1f},{base_y:.1f} Z"
     dots_p = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="4.2" fill="{theme["green"]}" />' for i, v in enumerate(pts_p))
     dots_n = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="3.2" fill="{theme["muted"]}" />' for i, v in enumerate(pts_n))
     lbls_x = "".join(f'<text x="{xpos(i):.1f}" y="{H-6}" fill="{theme["muted"]}" font-size="11" text-anchor="middle">{esc(d)}</text>' for i, d in enumerate(dates))
     y0 = ypos(0.0)
     return (
-        f'<svg viewBox="0 0 {W} {H}" width="100%" height="195" style="display:block;">'
+        f'<svg viewBox="0 0 {W} {H}" width="100%" height="175" style="display:block;">'
+        f'<defs><linearGradient id="aqGrad" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="{theme["green"]}" stop-opacity="0.24"/>'
+        f'<stop offset="100%" stop-color="{theme["green"]}" stop-opacity="0.01"/>'
+        f'</linearGradient></defs>'
         f'<line x1="{pL}" y1="{y0:.1f}" x2="{W-pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1" />'
         f'<text x="{pL-6}" y="{ypos(max_y)+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{max_y:+.2f}%</text>'
         f'<text x="{pL-6}" y="{ypos(min_y)+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{min_y:+.2f}%</text>'
+        f'<path d="{area_p}" fill="url(#aqGrad)" />'
         f'<path d="{path_n}" fill="none" stroke="{theme["muted"]}" stroke-width="2" stroke-dasharray="4 3" />'
         f'<path d="{path_p}" fill="none" stroke="{theme["green"]}" stroke-width="2.6" />'
         f'{dots_n}{dots_p}{lbls_x}</svg>'
@@ -442,7 +528,7 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
 
 
 def render_dashboard_body(theme_choice: str) -> None:
-    theme = THEMES.get(theme_choice, THEMES["Slate Dark"])
+    theme = THEMES.get(theme_choice, THEMES["Apple Dark"])
 
     meta = json.loads(META_JSON.read_text(encoding="utf-8")) if META_JSON.exists() else {}
     ledger_df = pd.read_csv(LEDGER_CSV)
@@ -522,7 +608,7 @@ def render_dashboard_body(theme_choice: str) -> None:
     render_html(
         f'<div class="aq-ticker">'
         f'<span class="aq-chip">FEED: <strong>{esc(feed_note)}</strong> · <span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span></span>'
-        f'<span class="aq-chip">NIFTY 50: <strong>{nifty_now:,.2f}</strong> <span class="{"pos" if nifty_day_pct>=0 else "neg"}">Day {sgn_pct(nifty_day_pct)}</span> &nbsp;<span style="color:var(--aq-muted)">(vs Entry {sgn_pct(nifty_ret)})</span></span>'
+        f'<span class="aq-chip">NIFTY 50: <strong>{nifty_now:,.2f}</strong> <span class="{"pos" if nifty_day_pct>=0 else "neg"}">Day {sgn_pct(nifty_day_pct)}</span></span>'
         f'<span class="aq-chip">Today\'s MTM: <span class="{"pos" if tot_day_pnl>=0 else "neg"}">{tot_day_pnl:+,.2f} ({sgn_pct(day_nav_pct)})</span></span>'
         f'<span class="aq-chip">Brent Crude: <strong>{brent_txt}</strong> <span class="pill {brent_cls}">{"RISK" if brent_cls=="pill-r" else "SAFE"}</span></span>'
         f'<span class="aq-chip">India VIX: <strong>{vix_txt}</strong> <span class="pill {vix_cls}">{"HIGH" if vix_cls=="pill-a" else "CALM"}</span></span>'
@@ -550,6 +636,28 @@ def render_dashboard_body(theme_choice: str) -> None:
         f'</div>'
     )
 
+    # Overview Charts Row: Apple Equity Curve + Allocation Bars side-by-side
+    svg = build_svg_curve(nav_df, theme)
+    max_val = max((h["Value"] for h in holdings), default=25000.0)
+    bar_rows = []
+    for h in holdings:
+        w = max(5, round((h["Value"] / max(1.0, max_val)) * 100))
+        fill_c = theme["green"] if h["PnL"] >= 0 else theme["accent"]
+        p_cls = "pos" if h["PnL_Pct"] >= 0 else "neg"
+        bar_rows.append(
+            f'<div class="aq-bar-row">'
+            f'<div><strong>{esc(h["Symbol"])}</strong> <span style="color:var(--aq-muted)">({h["Qty"]})</span></div>'
+            f'<div class="aq-bar-track"><div class="aq-bar-fill" style="width:{w}%;background:{fill_c};"></div></div>'
+            f'<div class="{p_cls}" style="text-align:right;">{sgn_pct(h["PnL_Pct"])}</div>'
+            f'</div>'
+        )
+    render_html(
+        f'<div class="aq-charts-row">'
+        f'<div class="aq-card"><div class="aq-card-hd"><span>Portfolio vs NIFTY 50 Curve</span><span style="font-size:11.5px;color:var(--aq-muted);"><span style="color:var(--aq-green);">● Portfolio %</span> &nbsp; -- NIFTY 50 %</span></div>{svg}</div>'
+        f'<div class="aq-card"><div class="aq-card-hd"><span>Position Allocation &amp; Return</span><span class="pill pill-n">LIVE MTM</span></div>{"".join(bar_rows)}</div>'
+        f'</div>'
+    )
+
     col_watch, col_main = st.columns([1.0, 4.1], gap="small")
 
     with col_watch:
@@ -573,18 +681,17 @@ def render_dashboard_body(theme_choice: str) -> None:
 
         render_html(
             f'<div class="aq-card">'
-            f'<div class="aq-card-hd"><span>FPI 150 Live Watchlist</span><span class="pill pill-n">TOP 12</span></div>'
+            f'<div class="aq-card-hd"><span>FPI 150 Watchlist</span><span class="pill pill-n">TOP 12</span></div>'
             f'{"".join(watch_rows_html)}'
             f'</div>'
         )
 
     with col_main:
-        t_pos, t_ord, t_cls, t_fnd, t_cur, t_sec, t_rul = st.tabs([
+        t_pos, t_ord, t_cls, t_fnd, t_sec, t_rul = st.tabs([
             f"Positions ({len(holdings)})",
             f"Orders ({len(ob_df)})",
             f"Closed Position ({len(hist_df)})",
             "Funds",
-            "Performance Curve",
             f"Sectors ({len(sec_df)})",
             "Strategy Rules",
         ])
@@ -595,7 +702,7 @@ def render_dashboard_body(theme_choice: str) -> None:
             else:
                 trs = []
                 for h in holdings:
-                    p_cls = "pos" if h["PnL"] >= 0 else "neg"
+                    p_badge = "pill-g" if h["PnL"] >= 0 else "pill-r"
                     d_cls = "pos" if h["Day_Pct"] >= 0 else "neg"
                     e_cls = "pos" if h["Dist_E200"] >= 0 else "neg"
                     hp_cls = "pill-g" if h["Health"] == "HEALTHY" else ("pill-a" if h["Health"] == "WATCH" else "pill-r")
@@ -607,10 +714,9 @@ def render_dashboard_body(theme_choice: str) -> None:
                         f'<td><span class="pill pill-n">CNC</span></td>'
                         f'<td class="num"><strong>{h["Qty"]}</strong></td>'
                         f'<td class="num">{inr(h["Entry"])}</td>'
-                        f'<td class="num">{inr(h["LTP"])}</td>'
+                        f'<td class="num"><strong>{inr(h["LTP"])}</strong></td>'
                         f'<td class="num {d_cls}">{sgn_pct(h["Day_Pct"])}</td>'
-                        f'<td class="num {p_cls}">{h["PnL"]:+,.2f}</td>'
-                        f'<td class="num {p_cls}">{sgn_pct(h["PnL_Pct"])}</td>'
+                        f'<td class="num"><span class="pill {p_badge}">{h["PnL"]:+,.2f} ({sgn_pct(h["PnL_Pct"])})</span></td>'
                         f'<td class="num {e_cls}">{sgn_pct(h["Dist_E200"])}</td>'
                         f'<td><span class="pill {hp_cls}">{esc(h["Health"])}</span></td>'
                         f'<td class="num">{inr(h["Value"])}</td>'
@@ -619,10 +725,10 @@ def render_dashboard_body(theme_choice: str) -> None:
                     )
                 render_html(
                     f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
-                    f'<th>Symbol</th><th>Exch</th><th>Side</th><th>Prod</th><th class="num">Net Qty</th>'
+                    f'<th>Symbol</th><th>Exch</th><th>Side</th><th>Prod</th><th class="num">Qty</th>'
                     f'<th class="num">Avg Price</th><th class="num">LTP</th><th class="num">Day %</th>'
-                    f'<th class="num">Unrealized PnL</th><th class="num">Net %</th><th class="num">vs EMA200</th>'
-                    f'<th>Health</th><th class="num">Value</th><th>Selection Basis / Reason</th>'
+                    f'<th class="num">Unrealized PnL</th><th class="num">vs EMA200</th>'
+                    f'<th>Health</th><th class="num">Value</th><th>Selection Basis</th>'
                     f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
                 )
 
@@ -651,7 +757,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                 render_html(
                     f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
                     f'<th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th>'
-                    f'<th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">CNC Charges</th>'
+                    f'<th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">Charges</th>'
                     f'<th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th>'
                     f'</tr></thead><tbody>{"".join(otrs)}</tbody></table></div>'
                 )
@@ -664,14 +770,14 @@ def render_dashboard_body(theme_choice: str) -> None:
                 for _, t in hist_df.iterrows():
                     rp = float(t["Realized_PnL_INR"])
                     rn = float(t["Net_Ret_Pct"])
-                    rc = "pos" if rp >= 0 else "neg"
+                    rb = "pill-g" if rp >= 0 else "pill-r"
                     htrs.append(
                         f'<tr>'
                         f'<td><strong>{esc(t["Symbol"])}</strong></td><td>{esc(t["Industry"])}</td>'
                         f'<td>{esc(str(t["Entry_Date"])[:10])}</td><td>{esc(str(t["Exit_Date"])[:10])}</td>'
                         f'<td class="num">{int(t["Qty"])}</td><td class="num">{inr(float(t["Entry_Price"]))}</td><td class="num">{inr(float(t["Exit_Price"]))}</td>'
                         f'<td class="num">{inr(float(t["Total_Charges_INR"]))}</td>'
-                        f'<td class="num {rc}">{rp:+,.2f}</td><td class="num {rc}">{sgn_pct(rn)}</td>'
+                        f'<td class="num"><span class="pill {rb}">{rp:+,.2f} ({sgn_pct(rn)})</span></td>'
                         f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(t.get("Exit_Reason", ""))}</td>'
                         f'</tr>'
                     )
@@ -679,7 +785,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                     f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
                     f'<th>Symbol</th><th>Industry</th><th>Entry</th><th>Exit</th><th class="num">Qty</th>'
                     f'<th class="num">Entry ₹</th><th class="num">Exit ₹</th><th class="num">Charges</th>'
-                    f'<th class="num">Realized PnL</th><th class="num">Net %</th><th>Exit Reason</th>'
+                    f'<th class="num">Realized PnL</th><th>Exit Reason</th>'
                     f'</tr></thead><tbody>{"".join(htrs)}</tbody></table></div>'
                 )
 
@@ -693,14 +799,6 @@ def render_dashboard_body(theme_choice: str) -> None:
                 f'<div class="aq-kpi"><div class="aq-kpi-lbl">Available / Idle Cash</div><div class="aq-kpi-val pos">{inr(tot_idle)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Whole-share residue</div></div>'
                 f'<div class="aq-kpi"><div class="aq-kpi-lbl">Total PnL (Unr + Real)</div><div class="aq-kpi-val {"pos" if tot_pnl>=0 else "neg"}">{tot_pnl:+,.2f}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Charges: {inr(tot_cost)}</div></div>'
                 f'</div>'
-            )
-
-        with t_cur:
-            svg = build_svg_curve(nav_df, theme)
-            render_html(
-                f'<div class="aq-card">'
-                f'<div class="aq-card-hd"><span>Portfolio vs NIFTY 50 Return Curve</span><span style="font-size:11.5px;color:var(--aq-muted);"><span style="color:var(--aq-green);">● Portfolio %</span> &nbsp; -- NIFTY 50 %</span></div>'
-                f'{svg}</div>'
             )
 
         with t_sec:
@@ -746,17 +844,16 @@ def main() -> None:
         return
 
     if "aq_theme" not in st.session_state:
-        st.session_state["aq_theme"] = "Slate Dark"
+        st.session_state["aq_theme"] = "Apple Dark"
 
-    # Inject active theme CSS FIRST so every widget below renders cleanly in the chosen theme
     t = inject_theme_css(st.session_state["aq_theme"])
 
     c_brand, c_th, c_auto, c_rf = st.columns([3.8, 3.6, 0.9, 1.0], gap="small")
     with c_brand:
         render_html(
             f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
-            f'<div style="width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
-            f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:16.5px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal · FPI 150</div>'
+            f'<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
+            f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal · FPI 150</div>'
             f'<div style="font-size:11px;color:{t["muted"]};">Smart Money Portfolio Desk</div></div>'
             f'</div>'
         )
