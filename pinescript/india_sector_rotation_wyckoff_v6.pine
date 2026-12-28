@@ -1,0 +1,372 @@
+//@version=6
+indicator("India Sector Rotation + Wyckoff Dashboard FINAL [FIXED]", shorttitle="SECTOR WYCKOFF FIX", overlay=true, dynamic_requests=true, max_bars_back=500)
+
+//=====================================================================
+// INPUTS
+//=====================================================================
+
+groupMarket  = "01 - MARKET"
+groupScore   = "02 - SCORING"
+groupDisplay = "03 - DISPLAY"
+
+benchmark = input.string("NSE:NIFTY", "Benchmark", options=["NSE:NIFTY", "NSE:CNX200", "NSE:CNX500"], group=groupMarket)
+rvolLow   = input.float(0.70, "RVOL Low", step=0.05, group=groupScore)
+rvolHigh  = input.float(1.80, "RVOL Strong", step=0.05, group=groupScore)
+showAll   = input.bool(true, "Show All 26 Sectors (Off = Top 10)", group=groupDisplay)
+
+//=====================================================================
+// ALL 26 SECTORS
+//=====================================================================
+
+var array<string> sectorNames = array.from(
+     "NIFTY IT","NIFTY FMCG","NIFTY METAL","NIFTY COMMODITIES","NIFTY CPSE",
+     "NIFTY ENERGY","NIFTY PSE","NIFTY AUTO","NIFTY BANK","NIFTY PSU BANK",
+     "NIFTY REALTY","NIFTY CONSUMER DUR","NIFTY SERVICES","NIFTY MIDCAP 50",
+     "NIFTY FIN SERVICES","NIFTY HEALTHCARE","NIFTY MEDIA","NIFTY PHARMA",
+     "NIFTY PRIVATE BANK","NIFTY INFRASTRUCTURE","NIFTY OIL & GAS","NIFTY 200",
+     "NIFTY NEXT 50","NIFTY SMALLCAP 100","NIFTY 500","NIFTY 50")
+
+var array<string> sectorSymbols = array.from(
+     "NSE:CNXIT","NSE:CNXFMCG","NSE:CNXMETAL","NSE:CNXCOMMODITIES","NSE:CPSE",
+     "NSE:CNXENERGY","NSE:CNXPSE","NSE:CNXAUTO","NSE:BANKNIFTY","NSE:CNXPSUBANK",
+     "NSE:CNXREALTY","NSE:NIFTY_CONSR_DURBL","NSE:CNXSERVICE","NSE:NIFTYMIDCAP50",
+     "NSE:CNXFINANCE","NSE:NIFTY_HEALTHCARE","NSE:CNXMEDIA","NSE:CNXPHARMA",
+     "NSE:NIFTYPVTBANK","NSE:CNXINFRA","NSE:NIFTY_OIL_AND_GAS","NSE:CNX200",
+     "NSE:NIFTYJR","NSE:CNXSMALLCAP","NSE:CNX500","NSE:NIFTY")
+
+//=====================================================================
+// FUNCTIONS
+//=====================================================================
+
+f_clamp(float x, float lo, float hi) =>
+    math.max(lo, math.min(hi, x))
+
+f_phase(float c, float e20, float e50, float e200, float r20) =>
+    string p = "NEUTRAL"
+    if na(c) or na(e20) or na(e50) or na(e200)
+        p := "NO DATA"
+    else if c > e50 and e20 > e50 and e50 > e200 and r20 > 0
+        p := "MARKUP"
+    else if c > e200 and e20 > e50 and r20 <= 0
+        p := "ACCUMULATION"
+    else if c > e50 and e20 >= e50
+        p := "EARLY BUY"
+    else if c < e50 and e20 < e50 and e50 < e200 and r20 < 0
+        p := "MARKDOWN"
+    else if c < e200 and e20 < e50
+        p := "DISTRIBUTION"
+    p
+
+f_phaseScore(string p) =>
+    float s = 50.0
+    if p == "MARKUP"
+        s := 100.0
+    else if p == "ACCUMULATION"
+        s := 82.0
+    else if p == "EARLY BUY"
+        s := 72.0
+    else if p == "DISTRIBUTION"
+        s := 25.0
+    else if p == "MARKDOWN" or p == "NO DATA"
+        s := 0.0
+    s
+
+f_rotation(float trend, float momentum) =>
+    string r = "NO DATA"
+    if not na(trend) and not na(momentum)
+        if trend >= 100.0 and momentum >= 100.0
+            r := "LEADING"
+        else if trend >= 100.0 and momentum < 100.0
+            r := "WEAKENING"
+        else if trend < 100.0 and momentum < 100.0
+            r := "LAGGING"
+        else
+            r := "IMPROVING"
+    r
+
+f_action(float score, float rsPct, float r20, string rotation) =>
+    string a = "WATCH"
+    bool strongSignal = score >= 7.5 and rsPct >= 75.0 and r20 > 0.0 and (rotation == "LEADING" or rotation == "IMPROVING")
+    bool earlySignal  = score >= 6.5 and r20 > 0.0 and rotation != "LAGGING"
+    bool avoidSignal  = score < 4.0 or rotation == "LAGGING"
+    if strongSignal
+        a := "STRONG"
+    else if earlySignal
+        a := "EARLY"
+    else if avoidSignal
+        a := "AVOID"
+    a
+
+f_changeColor(float x) =>
+    color c = color.rgb(45,50,60)
+    if not na(x)
+        c := x >= 0.0 ? color.rgb(0,90,55) : color.rgb(90,30,45)
+    c
+
+f_phaseColor(string p) =>
+    color c = color.rgb(45,50,60)
+    if p == "MARKUP"
+        c := color.rgb(0,170,85)
+    else if p == "ACCUMULATION"
+        c := color.rgb(0,150,150)
+    else if p == "EARLY BUY"
+        c := color.rgb(0,180,95)
+    else if p == "DISTRIBUTION"
+        c := color.rgb(190,50,65)
+    else if p == "MARKDOWN"
+        c := color.rgb(105,25,50)
+    c
+
+f_rotationColor(string r) =>
+    color c = color.rgb(45,50,60)
+    if r == "LEADING"
+        c := color.rgb(0,175,90)
+    else if r == "IMPROVING"
+        c := color.rgb(0,150,150)
+    else if r == "WEAKENING"
+        c := color.rgb(215,170,0)
+    else if r == "LAGGING"
+        c := color.rgb(190,50,60)
+    c
+
+f_scoreColor(float s) =>
+    color c = color.rgb(105,25,50)
+    if s >= 7.5
+        c := color.rgb(0,175,90)
+    else if s >= 6.5
+        c := color.rgb(0,150,150)
+    else if s >= 5.0
+        c := color.rgb(215,170,0)
+    else if s >= 4.0
+        c := color.rgb(190,50,60)
+    c
+
+//=====================================================================
+// MARKET REGIME
+//=====================================================================
+
+[marketClose,marketEMA50,marketEMA200,marketR20,marketR60] = request.security(
+     benchmark, "D",
+     [close, ta.ema(close,50), ta.ema(close,200), close/close[20]-1.0, close/close[60]-1.0],
+     ignore_invalid_symbol=true)
+
+bool riskOn  = marketClose > marketEMA50 and marketEMA50 > marketEMA200 and marketR20 > 0.0
+bool riskOff = marketClose < marketEMA50 and marketEMA50 < marketEMA200 and marketR20 < 0.0
+
+string marketRegime = riskOn ? "RISK-ON" : riskOff ? "RISK-OFF" : "NEUTRAL"
+string regimeNote   = riskOn ? "Broad strength" : riskOff ? "Leaders may still outperform" : "Balanced market"
+
+//=====================================================================
+// ARRAYS
+//=====================================================================
+
+int total = array.size(sectorNames)
+
+array<float>  closeArr    = array.new_float()
+array<float>  r1Arr       = array.new_float()
+array<float>  r5Arr       = array.new_float()
+array<float>  r20Arr      = array.new_float()
+array<float>  r60Arr      = array.new_float()
+array<float>  rvolArr     = array.new_float()
+array<float>  ema20Arr    = array.new_float()
+array<float>  ema50Arr    = array.new_float()
+array<float>  ema200Arr   = array.new_float()
+array<float>  rs20Arr     = array.new_float()
+array<float>  rs60Arr     = array.new_float()
+array<float>  pctArr      = array.new_float()
+array<float>  trendArr    = array.new_float()
+array<float>  momentumArr = array.new_float()
+array<float>  scoreArr    = array.new_float()
+array<string> phaseArr    = array.new_string()
+array<string> rotationArr = array.new_string()
+array<string> actionArr   = array.new_string()
+
+//=====================================================================
+// SECTOR DATA
+//=====================================================================
+
+for i = 0 to total - 1
+    string sym = array.get(sectorSymbols, i)
+
+    [secClose,secR1,secR5,secR20,secR60,secRVOL,secEMA20,secEMA50,secEMA200] = request.security(
+         sym, "D",
+         [close, close/close[1]-1.0, close/close[5]-1.0, close/close[20]-1.0, close/close[60]-1.0,
+          ta.sma(volume,20) > 0 ? volume/ta.sma(volume,20) : na,
+          ta.ema(close,20), ta.ema(close,50), ta.ema(close,200)],
+         ignore_invalid_symbol=true)
+
+    float rs20 = na(secR20) or na(marketR20) ? na : secR20 - marketR20
+    float rs60 = na(secR60) or na(marketR60) ? na : secR60 - marketR60
+
+    array.push(closeArr,  secClose)
+    array.push(r1Arr,     secR1)
+    array.push(r5Arr,     secR5)
+    array.push(r20Arr,    secR20)
+    array.push(r60Arr,    secR60)
+    array.push(rvolArr,   secRVOL)
+    array.push(ema20Arr,  secEMA20)
+    array.push(ema50Arr,  secEMA50)
+    array.push(ema200Arr, secEMA200)
+    array.push(rs20Arr,   rs20)
+    array.push(rs60Arr,   rs60)
+
+//=====================================================================
+// RS PERCENTILE
+//=====================================================================
+
+for i = 0 to total - 1
+    float currentRS = array.get(rs20Arr, i)
+    int validCount = 0
+    int belowCount = 0
+
+    for j = 0 to total - 1
+        float otherRS = array.get(rs20Arr, j)
+        if not na(otherRS)
+            validCount += 1
+            if not na(currentRS) and otherRS < currentRS
+                belowCount += 1
+
+    float pct = (not na(currentRS) and validCount > 1) ? belowCount / (validCount - 1) * 100.0 : na
+    array.push(pctArr, pct)
+
+//=====================================================================
+// CALCULATE SCORE / ROTATION / WYCKOFF
+//=====================================================================
+
+for i = 0 to total - 1
+    // FIX #1: Use actual sector Close (closeArr) instead of 1-day return (r1Arr)
+    float c    = array.get(closeArr, i)
+    float r1   = array.get(r1Arr, i)
+    float r5   = array.get(r5Arr, i)
+    float r20  = array.get(r20Arr, i)
+    float rv   = array.get(rvolArr, i)
+    float e20  = array.get(ema20Arr, i)
+    float e50  = array.get(ema50Arr, i)
+    float e200 = array.get(ema200Arr, i)
+    float rs20 = array.get(rs20Arr, i)
+    float rs60 = array.get(rs60Arr, i)
+    float pct  = array.get(pctArr, i)
+
+    bool hasData = not na(c) and not na(e20)
+
+    string phase    = f_phase(c, e20, e50, e200, r20)
+    float trend     = not na(rs60) ? 100.0 + rs60 * 100.0 : na
+    float momentum  = not na(rs20) ? 100.0 + rs20 * 100.0 : na
+    string rotation = f_rotation(trend, momentum)
+
+    float momentumScore = (not na(r1) and not na(r5) and not na(r20)) ? f_clamp((r1*100.0) + (r5*50.0) + (r20*25.0) + 50.0, 0.0, 100.0) : 50.0
+    float structureScore = f_phaseScore(phase)
+    float safePct        = not na(pct) ? pct : 50.0
+
+    // FIX #2: Scale relative momentum strictly to 0..100 (rs20=0 -> 50, +20% -> 100, -20% -> 0)
+    float rotationScore  = not na(rs20) ? f_clamp(50.0 + rs20 * 250.0, 0.0, 100.0) : 50.0
+
+    // FIX #4: Re-normalize weights when an NSE index has no published volume
+    float score100 = na
+    if not hasData
+        score100 := -1.0
+    else if not na(rv) and rv > 0
+        float volumeScore = f_clamp((rv - rvolLow) / math.max(rvolHigh - rvolLow, 0.1) * 100.0, 0.0, 100.0)
+        score100 := f_clamp(momentumScore*0.25 + safePct*0.25 + volumeScore*0.10 + structureScore*0.20 + rotationScore*0.20, 0.0, 100.0)
+    else
+        score100 := f_clamp((momentumScore*0.25 + safePct*0.25 + structureScore*0.20 + rotationScore*0.20) / 0.90, 0.0, 100.0)
+
+    float score = score100 / 10.0
+    string action = hasData ? f_action(score, safePct, r20, rotation) : "NO DATA"
+
+    array.push(trendArr,    trend)
+    array.push(momentumArr, momentum)
+    array.push(scoreArr,    score100)
+    array.push(phaseArr,    phase)
+    array.push(rotationArr, rotation)
+    array.push(actionArr,   action)
+
+//=====================================================================
+// SORTING
+//=====================================================================
+
+array<int> sortedIndexes = array.sort_indices(scoreArr, order.descending)
+
+//=====================================================================
+// FINAL STRETCHED TABLE
+//=====================================================================
+
+var table dash = table.new(position.top_right, 11, 29, bgcolor=color.rgb(35,39,48), border_width=1, border_color=color.rgb(80,85,95))
+
+if barstate.islast
+
+    table.clear(dash, 0, 0, 10, 28)
+
+    color bg     = color.rgb(35,39,48)
+    color header = color.rgb(42,47,57)
+    color white  = color.white
+    color regimeColor = marketRegime == "RISK-ON" ? color.rgb(0,180,90) : marketRegime == "RISK-OFF" ? color.rgb(190,50,60) : color.rgb(210,165,0)
+
+    table.merge_cells(dash, 0, 0, 10, 0)
+    table.cell(dash, 0, 0, "INDIA SECTOR ROTATION + WYCKOFF [FIXED]", width=100, bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.large)
+
+    table.merge_cells(dash, 0, 1, 4, 1)
+    table.cell(dash, 0, 1, "MARKET REGIME", width=40, bgcolor=bg, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.merge_cells(dash, 5, 1, 10, 1)
+    table.cell(dash, 5, 1, marketRegime + " | " + regimeNote, width=60, bgcolor=regimeColor, text_color=white, text_halign=text.align_center, text_size=size.normal)
+
+    table.cell(dash, 0,  2, "RANK",           width=5,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 1,  2, "SECTOR",         width=18, bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 2,  2, "1D",             width=7,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 3,  2, "5D",             width=7,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 4,  2, "20D",            width=7,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 5,  2, "RS20",           width=7,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 6,  2, "TREND",          width=8,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 7,  2, "MOM",            width=8,  bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 8,  2, "ROTATION",       width=12, bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 9,  2, "WYCKOFF",        width=12, bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+    table.cell(dash, 10, 2, "SCORE / ACTION", width=14, bgcolor=header, text_color=white, text_halign=text.align_center, text_size=size.normal)
+
+    // FIX #3: Honor showAll toggle cleanly
+    int rowsToShow = showAll ? total : math.min(10, total)
+
+    for k = 0 to rowsToShow - 1
+        int idx = array.get(sortedIndexes, k)
+        int row = k + 3
+
+        string sector   = array.get(sectorNames, idx)
+        float r1        = array.get(r1Arr, idx)
+        float r5        = array.get(r5Arr, idx)
+        float r20       = array.get(r20Arr, idx)
+        float rs20      = array.get(rs20Arr, idx)
+        float trend     = array.get(trendArr, idx)
+        float momentum  = array.get(momentumArr, idx)
+        float score     = array.get(scoreArr, idx) / 10.0
+        string rotation = array.get(rotationArr, idx)
+        string phase    = array.get(phaseArr, idx)
+        string action   = array.get(actionArr, idx)
+
+        string r1Text       = na(r1)       ? "NA" : str.tostring(r1*100.0,   "#.##") + "%"
+        string r5Text       = na(r5)       ? "NA" : str.tostring(r5*100.0,   "#.##") + "%"
+        string r20Text      = na(r20)      ? "NA" : str.tostring(r20*100.0,  "#.##") + "%"
+        string rsText       = na(rs20)     ? "NA" : str.tostring(rs20*100.0, "#.##") + "%"
+        string trendText    = na(trend)    ? "NA" : str.tostring(trend,      "#.0")
+        string momentumText = na(momentum) ? "NA" : str.tostring(momentum,   "#.0")
+        string scoreText    = action == "NO DATA" ? "NA" : str.tostring(score, "#.0") + "/10 " + action
+
+        color trendColor    = na(trend)    ? bg : trend    >= 100.0 ? color.rgb(0,145,120) : color.rgb(145,55,70)
+        color momentumColor = na(momentum) ? bg : momentum >= 100.0 ? color.rgb(0,145,120) : color.rgb(145,55,70)
+
+        table.cell(dash, 0,  row, str.tostring(k+1), width=5,  bgcolor=bg,                         text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 1,  row, sector,            width=18, bgcolor=bg,                         text_color=white, text_halign=text.align_left,   text_size=size.small)
+        table.cell(dash, 2,  row, r1Text,            width=7,  bgcolor=f_changeColor(r1),          text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 3,  row, r5Text,            width=7,  bgcolor=f_changeColor(r5),          text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 4,  row, r20Text,           width=7,  bgcolor=f_changeColor(r20),         text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 5,  row, rsText,            width=7,  bgcolor=f_changeColor(rs20),        text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 6,  row, trendText,         width=8,  bgcolor=trendColor,                 text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 7,  row, momentumText,      width=8,  bgcolor=momentumColor,              text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 8,  row, rotation,          width=12, bgcolor=f_rotationColor(rotation),  text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 9,  row, phase,             width=12, bgcolor=f_phaseColor(phase),        text_color=white, text_halign=text.align_center, text_size=size.small)
+        table.cell(dash, 10, row, scoreText,         width=14, bgcolor=f_scoreColor(score),        text_color=white, text_halign=text.align_center, text_size=size.small)
+
+//=====================================================================
+// ALERTS
+//=====================================================================
+
+alertcondition(riskOn,  "India Market Risk-On",  "India market regime is RISK-ON")
+alertcondition(riskOff, "India Market Risk-Off", "India market regime is RISK-OFF")

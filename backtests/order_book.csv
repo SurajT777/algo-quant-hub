@@ -1,0 +1,9 @@
+Order_ID,Timestamp_IST,Side,Symbol,Industry,Qty,Price_INR,Gross_INR,CNC_Charges_INR,Net_INR,Status,Reason
+ORD-0001,2026-12-24 15:45:00 IST,BUY,DIVISLAB,Healthcare,1,12929.0,12929.0,19.22,12948.22,FILLED,FPI 150 | Leading (Healthcare) | Score 2.58 | Close > EMA200 & Max 2/Sec
+ORD-0002,2026-12-24 15:45:00 IST,BUY,LAURUSLABS,Healthcare,8,2916.0,23328.0,34.67,23362.67,FILLED,FPI 150 | Leading (Healthcare) | Score 2.28 | Close > EMA200 & Max 2/Sec
+ORD-0003,2026-12-24 15:45:00 IST,BUY,ETERNAL,Consumer Services,61,407.15,24836.15,36.91,24873.06,FILLED,FPI 150 | Leading (Consumer Services) | Score 1.83 | Close > EMA200 & Max 2/Sec
+ORD-0004,2026-12-24 15:45:00 IST,BUY,SONACOMS,Automobile and Auto Components,25,973.95,24348.75,36.19,24384.94,FILLED,FPI 150 | Leading (Automobile and Auto Components) | Score 1.77 | Close > EMA200 & Max 2/Sec
+ORD-0005,2026-12-24 15:45:00 IST,BUY,COFORGE,Information Technology,11,2180.0,23980.0,35.64,24015.64,FILLED,FPI 150 | Leading (Information Technology) | Score 1.43 | Close > EMA200 & Max 2/Sec
+ORD-0006,2026-12-24 15:45:00 IST,BUY,LENSKART,Consumer Services,35,712.3,24930.5,37.05,24967.55,FILLED,FPI 150 | Leading (Consumer Services) | Score 1.36 | Close > EMA200 & Max 2/Sec
+ORD-0007,2026-12-24 15:45:00 IST,BUY,DLF,Realty,32,779.2,24934.4,37.06,24971.46,FILLED,FPI 150 | Leading (Realty) | Score 1.16 | Close > EMA200 & Max 2/Sec
+ORD-0008,2026-12-24 15:45:00 IST,BUY,TECHM,Information Technology,28,890.7,24939.6,37.07,24976.67,FILLED,FPI 150 | Leading (Information Technology) | Score 0.86 | Close > EMA200 & Max 2/Sec

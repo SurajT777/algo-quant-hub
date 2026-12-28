@@ -1,0 +1,18 @@
+Sector,Stocks,Above_EMA200,Ret_20d_Pct,Ret_60d_Pct,RS20_Pct,RS60_Pct,Status
+Healthcare,16,True,7.59,14.24,9.92,5.0,LEADING
+Information Technology,9,True,-4.58,12.15,-2.24,2.91,LEADING
+Realty,5,True,-5.93,10.11,-3.6,0.86,LEADING
+Construction,1,True,2.13,8.87,4.46,-0.38,LEADING
+Consumer Services,8,True,-0.73,5.27,1.6,-3.98,LEADING
+Automobile and Auto Components,11,True,-2.27,0.04,0.07,-9.21,LEADING
+Financial Services,29,True,-2.6,5.12,-0.27,-4.13,LAGGING
+Services,4,True,-5.13,3.03,-2.8,-6.22,LAGGING
+Fast Moving Consumer Goods,10,False,-4.92,2.96,-2.59,-6.29,LAGGING
+Construction Materials,3,False,-7.51,0.5,-5.17,-8.75,LAGGING
+Oil Gas & Consumable Fuels,8,False,-2.7,-0.07,-0.37,-9.32,LAGGING
+Consumer Durables,6,False,-5.46,-1.35,-3.12,-10.6,LAGGING
+Power,8,False,-5.3,-5.93,-2.96,-15.17,LAGGING
+Telecommunication,3,False,-6.2,-6.91,-3.87,-16.16,LAGGING
+Capital Goods,14,False,-1.99,-10.46,0.34,-19.71,LAGGING
+Metals & Mining,8,False,-2.71,-11.41,-0.38,-20.65,LAGGING
+Chemicals,5,False,-6.61,-13.42,-4.27,-22.67,LAGGING

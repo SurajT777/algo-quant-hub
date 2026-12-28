@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system" data-density="comfortable">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Algo Quant Hub — Smart Money FPI 150 Terminal</title>
+  <style>
+    :root {
+      --bg-base: #0a0d14;
+      --bg-mesh-1: rgba(10, 132, 255, 0.16);
+      --bg-mesh-2: rgba(48, 209, 88, 0.10);
+      --bg-mesh-3: rgba(191, 90, 242, 0.10);
+      --glass-bg: rgba(22, 27, 38, 0.68);
+      --glass-elevated: rgba(30, 37, 52, 0.78);
+      --glass-subtle: rgba(255, 255, 255, 0.04);
+      --glass-border: rgba(255, 255, 255, 0.12);
+      --glass-highlight: rgba(255, 255, 255, 0.18);
+      --shadow-float: 0 20px 50px rgba(0, 0, 0, 0.42), 0 4px 16px rgba(0, 0, 0, 0.28);
+      --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.28);
+      --text: #f5f5f7;
+      --muted: #98a2b3;
+      --accent: #0a84ff;
+      --accent-soft: rgba(10, 132, 255, 0.16);
+      --green: #30d158;
+      --green-bg: rgba(48, 209, 88, 0.14);
+      --red: #ff453a;
+      --red-bg: rgba(255, 69, 58, 0.14);
+      --amber: #ff9f0a;
+      --amber-bg: rgba(255, 159, 10, 0.15);
+      --row-border: rgba(255, 255, 255, 0.07);
+      --track-bg: rgba(255, 255, 255, 0.07);
+    }
+
+    @media (prefers-color-scheme: light) {
+      html[data-theme="system"] {
+        --bg-base: #eef2f7;
+        --bg-mesh-1: rgba(0, 113, 227, 0.13);
+        --bg-mesh-2: rgba(52, 199, 89, 0.10);
+        --bg-mesh-3: rgba(175, 82, 222, 0.08);
+        --glass-bg: rgba(255, 255, 255, 0.72);
+        --glass-elevated: rgba(255, 255, 255, 0.88);
+        --glass-subtle: rgba(15, 23, 42, 0.035);
+        --glass-border: rgba(15, 23, 42, 0.09);
+        --glass-highlight: rgba(255, 255, 255, 0.95);
+        --shadow-float: 0 20px 50px rgba(15, 23, 42, 0.10), 0 4px 16px rgba(15, 23, 42, 0.05);
+        --shadow-soft: 0 10px 28px rgba(15, 23, 42, 0.07);
+        --text: #1d1d1f;
+        --muted: #6e6e73;
+        --accent: #0071e3;
+        --accent-soft: rgba(0, 113, 227, 0.12);
+        --green: #169c3d;
+        --green-bg: rgba(22, 156, 61, 0.12);
+        --red: #d72c20;
+        --red-bg: rgba(215, 44, 32, 0.11);
+        --amber: #c76a00;
+        --amber-bg: rgba(245, 158, 11, 0.14);
+        --row-border: rgba(15, 23, 42, 0.07);
+        --track-bg: rgba(15, 23, 42, 0.07);
+      }
+    }
+
+    html[data-theme="apple-light"] {
+      --bg-base: #f5f5f7;
+      --bg-mesh-1: rgba(0, 113, 227, 0.12);
+      --bg-mesh-2: rgba(52, 199, 89, 0.09);
+      --bg-mesh-3: rgba(94, 92, 230, 0.08);
+      --glass-bg: rgba(255, 255, 255, 0.76);
+      --glass-elevated: rgba(255, 255, 255, 0.92);
+      --glass-subtle: rgba(0, 0, 0, 0.03);
+      --glass-border: rgba(0, 0, 0, 0.08);
+      --glass-highlight: rgba(255, 255, 255, 0.98);
+      --shadow-float: 0 22px 50px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.04);
+      --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.06);
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --accent: #0071e3;
+      --accent-soft: rgba(0, 113, 227, 0.11);
+      --green: #169c3d;
+      --green-bg: rgba(22, 156, 61, 0.12);
+      --red: #d72c20;
+      --red-bg: rgba(215, 44, 32, 0.11);
+      --amber: #c76a00;
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --row-border: rgba(0, 0, 0, 0.06);
+      --track-bg: rgba(0, 0, 0, 0.07);
+    }
+
+    html[data-theme="apple-dark"] {
+      --bg-base: #0b0f19;
+      --bg-mesh-1: rgba(10, 132, 255, 0.18);
+      --bg-mesh-2: rgba(48, 209, 88, 0.11);
+      --bg-mesh-3: rgba(191, 90, 242, 0.11);
+      --glass-bg: rgba(24, 29, 44, 0.68);
+      --glass-elevated: rgba(34, 41, 61, 0.82);
+      --glass-subtle: rgba(255, 255, 255, 0.045);
+      --glass-border: rgba(255, 255, 255, 0.12);
+      --glass-highlight: rgba(255, 255, 255, 0.20);
+      --shadow-float: 0 22px 55px rgba(0, 0, 0, 0.45), 0 4px 16px rgba(0, 0, 0, 0.3);
+      --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.28);
+      --text: #f5f5f7;
+      --muted: #a1a1aa;
+      --accent: #0a84ff;
+      --accent-soft: rgba(10, 132, 255, 0.16);
+    }
+
+    html[data-theme="cupertino-frost"] {
+      --bg-base: #e7eef8;
+      --bg-mesh-1: rgba(56, 189, 248, 0.24);
+      --bg-mesh-2: rgba(99, 102, 241, 0.14);
+      --bg-mesh-3: rgba(16, 185, 129, 0.13);
+      --glass-bg: rgba(248, 251, 255, 0.66);
+      --glass-elevated: rgba(255, 255, 255, 0.86);
+      --glass-subtle: rgba(15, 23, 42, 0.04);
+      --glass-border: rgba(148, 163, 184, 0.30);
+      --glass-highlight: rgba(255, 255, 255, 0.96);
+      --shadow-float: 0 22px 52px rgba(30, 64, 175, 0.10), 0 4px 14px rgba(15, 23, 42, 0.05);
+      --shadow-soft: 0 10px 26px rgba(30, 64, 175, 0.07);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.12);
+      --green: #059669;
+      --green-bg: rgba(5, 150, 105, 0.12);
+      --red: #dc2626;
+      --red-bg: rgba(220, 38, 38, 0.10);
+      --amber: #b45309;
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --row-border: rgba(15, 23, 42, 0.07);
+      --track-bg: rgba(15, 23, 42, 0.08);
+    }
+
+    html[data-theme="midnight-oled"] {
+      --bg-base: #000000;
+      --bg-mesh-1: rgba(0, 212, 255, 0.12);
+      --bg-mesh-2: rgba(48, 209, 88, 0.09);
+      --bg-mesh-3: rgba(10, 132, 255, 0.10);
+      --glass-bg: rgba(16, 17, 22, 0.80);
+      --glass-elevated: rgba(26, 28, 35, 0.90);
+      --glass-subtle: rgba(255, 255, 255, 0.04);
+      --glass-border: rgba(255, 255, 255, 0.10);
+      --glass-highlight: rgba(255, 255, 255, 0.16);
+      --shadow-float: 0 24px 60px rgba(0, 0, 0, 0.80);
+      --shadow-soft: 0 12px 32px rgba(0, 0, 0, 0.65);
+      --text: #fafafa;
+      --muted: #8e8e93;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.15);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(at 12% 8%, var(--bg-mesh-1) 0px, transparent 48%),
+        radial-gradient(at 88% 10%, var(--bg-mesh-2) 0px, transparent 45%),
+        radial-gradient(at 52% 92%, var(--bg-mesh-3) 0px, transparent 52%);
+      background-attachment: fixed;
+      color: var(--text);
+      padding: 18px 22px 86px;
+      line-height: 1.45;
+      transition: background-color 0.3s ease, color 0.25s ease;
+    }
+
+    .container { max-width: 1420px; margin: 0 auto; }
+
+    .glass {
+      background: var(--glass-bg);
+      backdrop-filter: blur(26px) saturate(180%);
+      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-soft), inset 0 1px 0 var(--glass-highlight);
+      border-radius: 22px;
+      transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.2s ease, background 0.25s ease;
+    }
+
+    /* Floating Spatial Top Pill */
+    .topbar {
+      position: sticky;
+      top: 12px;
+      z-index: 40;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 20px;
+      margin-bottom: 16px;
+      border-radius: 24px;
+      background: var(--glass-elevated);
+      box-shadow: var(--shadow-float), inset 0 1px 0 var(--glass-highlight);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-orb {
+      width: 38px; height: 38px; border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent), var(--green));
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 16px; color: #fff;
+      box-shadow: 0 8px 20px rgba(10, 132, 255, 0.30);
+    }
+    .brand h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    button {
+      cursor: pointer; border: none; border-radius: 999px; padding: 9px 15px;
+      font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em;
+      transition: transform 0.12s ease, opacity 0.15s ease, box-shadow 0.2s ease, background 0.2s ease;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    button:hover { transform: translateY(-1px); }
+    button:active { transform: scale(0.97); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+    .btn-primary {
+      background: var(--accent); color: #fff;
+      box-shadow: 0 6px 18px rgba(10, 132, 255, 0.28);
+    }
+    .btn-warn {
+      background: linear-gradient(135deg, #f59e0b, #ea580c); color: #fff;
+      box-shadow: 0 6px 18px rgba(234, 88, 12, 0.28);
+    }
+    .btn-ghost {
+      background: var(--glass-subtle); color: var(--text); border: 1px solid var(--glass-border);
+    }
+
+    /* Customize Floating Panel */
+    .custom-wrap { position: relative; }
+    .custom-popover {
+      display: none;
+      position: absolute;
+      right: 0;
+      top: calc(100% + 10px);
+      width: 320px;
+      padding: 16px;
+      border-radius: 20px;
+      background: var(--glass-elevated);
+      backdrop-filter: blur(30px) saturate(190%);
+      -webkit-backdrop-filter: blur(30px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-float), inset 0 1px 0 var(--glass-highlight);
+      z-index: 60;
+    }
+    .custom-popover.open { display: block; }
+    .custom-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; }
+    .theme-pills { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 14px; }
+    .theme-opt {
+      justify-content: flex-start; border-radius: 12px; padding: 8px 10px; font-size: 12px;
+      background: var(--glass-subtle); color: var(--text); border: 1px solid var(--glass-border);
+    }
+    .theme-opt.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+    .swatch { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(128,128,128,0.4); display: inline-block; }
+    .toggle-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 7px 0; font-size: 12.5px; border-top: 1px solid var(--row-border);
+    }
+    .toggle-row input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
+
+    /* Macro Pills */
+    .macro-strip {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px;
+    }
+    .badge {
+      padding: 6px 13px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+      border: 1px solid var(--glass-border); background: var(--glass-bg);
+      backdrop-filter: blur(18px); box-shadow: inset 0 1px 0 var(--glass-highlight);
+    }
+    .badge.on { color: var(--green); border-color: rgba(48,209,88,0.35); background: var(--green-bg); }
+    .badge.off { color: var(--red); border-color: rgba(255,69,58,0.35); background: var(--red-bg); }
+    .badge.warn { color: var(--amber); border-color: rgba(255,159,10,0.4); background: var(--amber-bg); }
+    .badge.info { color: var(--accent); border-color: rgba(10,132,255,0.35); background: var(--accent-soft); }
+
+    /* Month-End Rebalance Alert Banner */
+    .rebal-alert {
+      display: none;
+      padding: 13px 18px;
+      margin-bottom: 14px;
+      border-radius: 18px;
+      border: 1px solid rgba(255, 159, 10, 0.45);
+      background: linear-gradient(135deg, rgba(255, 159, 10, 0.16), rgba(234, 88, 12, 0.08));
+      backdrop-filter: blur(22px);
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      box-shadow: 0 10px 26px rgba(245, 158, 11, 0.12);
+    }
+    .rebal-alert.show { display: flex; }
+    .pulse-dot {
+      width: 9px; height: 9px; border-radius: 50%; background: var(--amber);
+      display: inline-block; margin-right: 8px; box-shadow: 0 0 0 0 rgba(255,159,10,0.7);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(255,159,10,0.7); }
+      70% { box-shadow: 0 0 0 9px rgba(255,159,10,0); }
+      100% { box-shadow: 0 0 0 0 rgba(255,159,10,0); }
+    }
+
+    .confirm-bar {
+      display: none; background: var(--amber-bg); border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 16px; padding: 13px 18px; margin-bottom: 14px;
+      align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .confirm-bar.show { display: flex; }
+    .status-banner {
+      display: none; border-radius: 14px; padding: 11px 16px; margin-bottom: 14px; font-size: 13px;
+      border: 1px solid var(--glass-border); background: var(--glass-bg);
+    }
+    .status-banner.show { display: block; }
+    .status-banner.ok { border-color: rgba(48,209,88,0.45); background: var(--green-bg); color: var(--green); }
+    .status-banner.err { border-color: rgba(255,69,58,0.45); background: var(--red-bg); color: var(--red); }
+
+    /* Floating KPI Cards */
+    .kpis {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 12px; margin-bottom: 16px;
+    }
+    .kpi { padding: 16px 18px; }
+    .kpi:hover { transform: translateY(-2px); box-shadow: var(--shadow-float), inset 0 1px 0 var(--glass-highlight); }
+    .kpi .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+    .kpi .val { font-size: 23px; font-weight: 700; margin-top: 6px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .kpi .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+
+    /* Charts Row */
+    .charts {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px;
+    }
+    @media (max-width: 960px) { .charts { grid-template-columns: 1fr; } }
+    .panel { padding: 18px 20px; }
+    .panel h2 {
+      font-size: 14px; font-weight: 700; margin-bottom: 12px; color: var(--text);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .bar-row { display: grid; grid-template-columns: 135px 1fr 78px; align-items: center; gap: 10px; margin-bottom: 9px; font-size: 12px; }
+    .bar-track { height: 10px; background: var(--track-bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--glass-border); }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+
+    /* Broker-style Floating Segmented Tab Dock */
+    .tab-dock {
+      display: inline-flex; flex-wrap: wrap; gap: 5px; padding: 6px;
+      border-radius: 999px; margin-bottom: 14px;
+      background: var(--glass-bg);
+      backdrop-filter: blur(22px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-soft), inset 0 1px 0 var(--glass-highlight);
+    }
+    .tab-btn {
+      background: transparent; color: var(--muted);
+      padding: 8px 15px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    }
+    .tab-btn:hover { transform: none; color: var(--text); background: var(--glass-subtle); }
+    .tab-btn.active {
+      background: var(--glass-elevated); color: var(--text);
+      box-shadow: 0 3px 10px rgba(0,0,0,0.14), inset 0 1px 0 var(--glass-highlight);
+      border: 1px solid var(--glass-border);
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 11px 11px; text-align: left; border-bottom: 1px solid var(--row-border); white-space: nowrap; }
+    html[data-density="compact"] th, html[data-density="compact"] td { padding: 7px 9px; font-size: 12px; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr:hover td { background: var(--glass-subtle); }
+
+    .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .pill-buy { background: var(--green-bg); color: var(--green); }
+    .pill-skip { background: var(--glass-subtle); color: var(--muted); border: 1px solid var(--glass-border); }
+    .pill-cap { background: var(--amber-bg); color: var(--amber); }
+    .pill-bad { background: var(--red-bg); color: var(--red); }
+
+    .sector-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 11px; }
+    .sec-card {
+      border: 1px solid var(--glass-border); border-radius: 16px; padding: 14px; background: var(--glass-subtle);
+    }
+    .sec-card.lead { border-color: rgba(48,209,88,0.40); background: var(--green-bg); }
+    .sec-card.lag { border-color: rgba(255,69,58,0.28); background: var(--red-bg); }
+    .sec-title { font-size: 12.5px; font-weight: 700; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+    .sec-stats { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; margin-top: 4px; }
+
+    /* End-of-Page Rebalance Checklist Alert Card */
+    .end-alert-card {
+      margin-top: 18px;
+      padding: 16px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      border-left: 4px solid var(--amber);
+    }
+
+    /* Floating Bottom Spatial Dock */
+    .floating-end-dock {
+      position: fixed;
+      bottom: 14px;
+      right: 20px;
+      z-index: 45;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--glass-elevated);
+      backdrop-filter: blur(26px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-float), inset 0 1px 0 var(--glass-highlight);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .col-reason.hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <!-- Floating Spatial Header -->
+  <div class="topbar glass">
+    <div class="brand">
+      <div class="brand-orb">AQ</div>
+      <div>
+        <h1>Algo Quant Hub — Smart Money FPI 150</h1>
+        <div class="sub" id="subMeta">Loading portfolio snapshot...</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn-primary" id="btnRefresh" onclick="loadSnapshot(true)">🔄 Refresh LTP</button>
+      <button class="btn-warn" id="btnRebalPrompt" onclick="toggleConfirm(true)">⚡ Month-End Rebalance</button>
+      <div class="custom-wrap">
+        <button class="btn-ghost" onclick="toggleCustomize()">🎨 Themes &amp; UI</button>
+        <div class="custom-popover" id="customPopover">
+          <div class="custom-title">Appearance Theme</div>
+          <div class="theme-pills">
+            <button class="theme-opt" data-theme-btn="system" onclick="setTheme('system')"><span class="swatch" style="background:linear-gradient(135deg,#f5f5f7 50%,#0b0f19 50%)"></span>System</button>
+            <button class="theme-opt" data-theme-btn="apple-light" onclick="setTheme('apple-light')"><span class="swatch" style="background:#ffffff"></span>Apple Light</button>
+            <button class="theme-opt" data-theme-btn="apple-dark" onclick="setTheme('apple-dark')"><span class="swatch" style="background:#151b2b"></span>Apple Dark</button>
+            <button class="theme-opt" data-theme-btn="cupertino-frost" onclick="setTheme('cupertino-frost')"><span class="swatch" style="background:#cfe4ff"></span>Cupertino Frost</button>
+            <button class="theme-opt" data-theme-btn="midnight-oled" onclick="setTheme('midnight-oled')"><span class="swatch" style="background:#000000"></span>Midnight OLED</button>
+          </div>
+          <div class="custom-title">Interface Options</div>
+          <div class="toggle-row">
+            <span>Compact Broker Rows</span>
+            <input type="checkbox" id="optCompact" onchange="toggleOption('compact', this.checked)" />
+          </div>
+          <div class="toggle-row">
+            <span>Show Curve &amp; Visual Bars</span>
+            <input type="checkbox" id="optCharts" checked onchange="toggleOption('charts', this.checked)" />
+          </div>
+          <div class="toggle-row">
+            <span>Show Selection Reason Column</span>
+            <input type="checkbox" id="optReasons" checked onchange="toggleOption('reasons', this.checked)" />
+          </div>
+          <div class="toggle-row">
+            <span>Rebalance Alert Reminders</span>
+            <input type="checkbox" id="optAlert" checked onchange="toggleOption('alerts', this.checked)" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Macro Pills -->
+  <div class="macro-strip">
+    <span class="badge" id="regimeBadge">REGIME --</span>
+    <span class="badge" id="brentBadge">Brent Crude: --</span>
+    <span class="badge" id="vixBadge">India VIX: --</span>
+    <span class="badge info" id="nextRebalBadge">Next Rebalance: --</span>
+  </div>
+
+  <!-- Active Month-End Rebalance Alert Banner -->
+  <div class="rebal-alert" id="rebalAlertBanner">
+    <div style="font-size:13px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+      <span class="pulse-dot"></span>
+      <strong id="rebalAlertTitle">Month-End Rebalance Alert:</strong>
+      <span id="rebalAlertText">Checking schedule...</span>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn-ghost" onclick="enableBrowserNotify()">🔔 Desktop Alert</button>
+      <button class="btn-warn" onclick="toggleConfirm(true)">Run Rebalance Now</button>
+    </div>
+  </div>
+
+  <!-- Rebalance Confirmation Drawer -->
+  <div class="confirm-bar" id="confirmBar">
+    <div style="font-size:13px;">
+      <strong>Confirm Live Month-End Rebalance:</strong> Fetches fresh Yahoo Finance closes for all 150 FPI stocks, sells exited holdings (28.2 bps CNC), and buys new Top-8 whole shares.
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn-ghost" onclick="toggleConfirm(false)">Cancel</button>
+      <button class="btn-warn" id="btnConfirmRebal" onclick="runRebalance()">Confirm Rebalance</button>
+    </div>
+  </div>
+
+  <div class="status-banner" id="statusBanner"></div>
+
+  <!-- Floating KPI Cards -->
+  <div class="kpis">
+    <div class="kpi glass">
+      <div class="lbl">Portfolio NAV (₹2L Base)</div>
+      <div class="val" id="kpiNav">--</div>
+      <div class="hint" id="kpiRet">--</div>
+    </div>
+    <div class="kpi glass">
+      <div class="lbl">NIFTY 50 vs Alpha</div>
+      <div class="val" id="kpiAlpha">--</div>
+      <div class="hint" id="kpiNifty">--</div>
+    </div>
+    <div class="kpi glass">
+      <div class="lbl">Deployed / Idle Cash</div>
+      <div class="val" id="kpiDeployed">--</div>
+      <div class="hint" id="kpiIdle">--</div>
+    </div>
+    <div class="kpi glass">
+      <div class="lbl">CNC Friction Paid</div>
+      <div class="val" id="kpiCharges">--</div>
+      <div class="hint">28.2 bps round-trip NSE CNC</div>
+    </div>
+    <div class="kpi glass">
+      <div class="lbl">Active Positions</div>
+      <div class="val" id="kpiCount">--</div>
+      <div class="hint" id="kpiRebalDate">--</div>
+    </div>
+  </div>
+
+  <!-- Charts Row -->
+  <div class="charts" id="chartsSection">
+    <div class="panel glass">
+      <h2>
+        <span>Portfolio vs NIFTY 50 Curve</span>
+        <span style="font-size:11.5px; color:var(--muted); font-weight:500;">
+          <span style="color:var(--green);">● Portfolio %</span> &nbsp; <span style="color:var(--muted);">-- NIFTY %</span>
+        </span>
+      </h2>
+      <div id="equitySvgWrap" style="width:100%; height:195px;"></div>
+    </div>
+    <div class="panel glass">
+      <h2><span>Position Value &amp; Net P&amp;L Visual</span><span style="color:var(--muted); font-weight:500;">Live MTM</span></h2>
+      <div id="barsContainer"></div>
+    </div>
+  </div>
+
+  <!-- Broker-Style Floating Segmented Navigation Dock -->
+  <div class="tab-dock">
+    <button class="tab-btn active" onclick="switchTab('holdings', this)">Positions (<span id="cntHold">0</span>)</button>
+    <button class="tab-btn" onclick="switchTab('orders', this)">Orders (<span id="cntOrders">0</span>)</button>
+    <button class="tab-btn" onclick="switchTab('history', this)">Closed Position (<span id="cntHist">0</span>)</button>
+    <button class="tab-btn" onclick="switchTab('funds', this)">Funds</button>
+    <button class="tab-btn" onclick="switchTab('rules', this)">Portfolio &amp; Rules</button>
+    <button class="tab-btn" onclick="switchTab('signals', this)">Signal Radar (<span id="cntSig">0</span>)</button>
+    <button class="tab-btn" onclick="switchTab('sectors', this)">Sectors (<span id="cntSec">0</span>)</button>
+  </div>
+
+  <!-- Main Workspace Glass Panel -->
+  <div class="panel glass">
+    <div id="tab-holdings" class="table-wrap"></div>
+    <div id="tab-orders" class="table-wrap" style="display:none;"></div>
+    <div id="tab-history" class="table-wrap" style="display:none;"></div>
+    <div id="tab-funds" style="display:none;"></div>
+    <div id="tab-rules" style="display:none;">
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px,1fr)); gap:14px; font-size:13px;">
+        <div class="sec-card lead">
+          <div class="sec-title"><span>1. Stock Selection Basis (Why We Buy)</span><span class="pill pill-buy">ENTRY RULE</span></div>
+          <p style="color:var(--muted); margin-bottom:8px;">Har stock jo portfolio mein aata hai use yeh 5 strict checks pass karne padte hain:</p>
+          <ul style="padding-left:18px; line-height:1.75;">
+            <li><strong>Smart Money Universe:</strong> Sirf <strong>NIFTY INDIA FPI 150</strong> (148 institutional stocks) + &ge; <strong>252 trading days</strong> listing age.</li>
+            <li><strong>Market Regime:</strong> <strong>NIFTY 50 &gt; EMA(200)</strong> hona zaroori hai, warna 100% Cash / Liquid ETF.</li>
+            <li><strong>Leading Sector Gate:</strong> Stock ka NSE Industry sector apne <strong>Sector EMA(200)</strong> se upar ho aur 20D ya 60D return NIFTY se tez ho.</li>
+            <li><strong>Trend &amp; Ranking Score:</strong> Stock <code>Close &gt; EMA(200)</code> aur <code>126D Return &gt; 0</code>; rank by <code>126D Return / 63D Volatility</code>.</li>
+            <li><strong>Diversification:</strong> Top-8 picks, <strong>Max 2 stocks per sector</strong>, ₹25,000 slot whole NSE shares.</li>
+          </ul>
+        </div>
+        <div class="sec-card">
+          <div class="sec-title"><span>2. Square-Off &amp; Cost Rules (When We Exit)</span><span class="pill pill-cap">EXIT RULE</span></div>
+          <ul style="padding-left:18px; line-height:1.75;">
+            <li><strong>Rebalance Timing:</strong> NSE Calendar Month-End (<code>3:45 PM+ IST</code> CAS close ke baad) — next trading day Open par execution.</li>
+            <li><strong>Hold Continuing Winners:</strong> Jo stocks naye Top-8 mein bane rahein unhe hold rakhte hain (zero extra brokerage churn).</li>
+            <li><strong>Rotate Out / Square-Off:</strong> Jo stock Top-8 ya Leading Sector se bahar jaaye wo <code>SELL</code> hota hai; agar <code>NIFTY &lt;= EMA(200)</code> toh poora portfolio square-off hokar Cash mein jaata hai.</li>
+            <li><strong>Real Indian Friction:</strong> Har BUY + SELL par <strong>28.2 bps NSE CNC</strong> (0.10% STT each leg + stamp + exchange/SEBI + 18% GST + slippage) aur <strong>20% STCG</strong> tax modeled hai.</li>
+            <li><strong>Verified 5Y Stress Stats:</strong> Post-Tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>, Calmar <strong>2.37</strong> (Monte Carlo 95% tail DD -21.4%).</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div id="tab-signals" class="table-wrap" style="display:none;"></div>
+    <div id="tab-sectors" style="display:none;"></div>
+  </div>
+
+  <!-- End-of-Page Rebalance Checklist Alert -->
+  <div class="end-alert-card glass" id="endAlertCard">
+    <div>
+      <div style="font-size:13.5px; font-weight:700;" id="endAlertHeading">⏰ Month-End Rebalance Reminder</div>
+      <div style="font-size:12px; color:var(--muted); margin-top:3px;" id="endAlertDetail">
+        Check regime &amp; run rebalance after 3:45 PM+ IST on month-end, then push updated CSVs to GitHub for 24/7 Cloud sync.
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn-ghost" onclick="enableBrowserNotify()">🔔 Test Alert</button>
+      <button class="btn-warn" onclick="toggleConfirm(true)">⚡ Trigger Rebalance</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Bottom Spatial Pill -->
+<div class="floating-end-dock" id="floatingEndDock">
+  <span class="pulse-dot"></span>
+  <span id="dockRebalText">Rebalance: --</span>
+  <button class="btn-warn" style="padding:5px 11px; font-size:11.5px;" onclick="toggleConfirm(true)">Rebalance</button>
+</div>
+
+<script>
+const inr = (v) => '₹' + Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const sgnPct = (v) => (v >= 0 ? '+' : '') + Number(v).toFixed(2) + '%';
+
+const UI_PREFS_KEY = 'aqh_ui_prefs_v2';
+let lastSnapshotData = null;
+
+function loadPrefs() {
+  const def = { theme: 'system', compact: false, charts: true, reasons: true, alerts: true };
+  try { return { ...def, ...(JSON.parse(localStorage.getItem(UI_PREFS_KEY)) || {}) }; }
+  catch { return def; }
+}
+function savePrefs(p) { localStorage.setItem(UI_PREFS_KEY, JSON.stringify(p)); }
+
+function applyPrefs() {
+  const p = loadPrefs();
+  document.documentElement.setAttribute('data-theme', p.theme);
+  document.documentElement.setAttribute('data-density', p.compact ? 'compact' : 'comfortable');
+  document.querySelectorAll('[data-theme-btn]').forEach(el => {
+    el.classList.toggle('active', el.getAttribute('data-theme-btn') === p.theme);
+  });
+  document.getElementById('optCompact').checked = p.compact;
+  document.getElementById('optCharts').checked = p.charts;
+  document.getElementById('optReasons').checked = p.reasons;
+  document.getElementById('optAlert').checked = p.alerts;
+  document.getElementById('chartsSection').style.display = p.charts ? 'grid' : 'none';
+  document.querySelectorAll('.col-reason').forEach(el => el.classList.toggle('hidden', !p.reasons));
+  document.getElementById('floatingEndDock').style.display = p.alerts ? 'flex' : 'none';
+  if (lastSnapshotData) renderRebalanceAlerts(lastSnapshotData);
+}
+
+function setTheme(theme) {
+  const p = loadPrefs();
+  p.theme = theme;
+  savePrefs(p);
+  applyPrefs();
+}
+function toggleOption(key, val) {
+  const p = loadPrefs();
+  p[key] = val;
+  savePrefs(p);
+  applyPrefs();
+}
+function toggleCustomize() {
+  document.getElementById('customPopover').classList.toggle('open');
+}
+document.addEventListener('click', (e) => {
+  const wrap = document.querySelector('.custom-wrap');
+  const pop = document.getElementById('customPopover');
+  if (wrap && pop && !wrap.contains(e.target)) pop.classList.remove('open');
+});
+
+function enableBrowserNotify() {
+  if (!('Notification' in window)) {
+    showBanner('Browser notifications supported nahi hain, par dashboard banner aur bottom dock alert active hai.', 'ok');
+    return;
+  }
+  const fire = () => {
+    const nr = lastSnapshotData && lastSnapshotData.next_rebalance ? lastSnapshotData.next_rebalance : { date: '2026-12-31', days_left: 3 };
+    new Notification('Algo Quant Hub — Rebalance Alert', {
+      body: `Month-End Rebalance (${nr.date} 3:45 PM+ IST) — ${nr.days_left} days left. Check NIFTY > EMA200 & run rebalance!`
+    });
+    showBanner(`Desktop alert fired! Next rebalance: ${nr.date} (${nr.days_left}d left).`, 'ok');
+  };
+  if (Notification.permission === 'granted') fire();
+  else if (Notification.permission !== 'denied') {
+    Notification.requestPermission().then(res => {
+      if (res === 'granted') fire();
+      else showBanner('Desktop notification permission blocked — visual alert banner active rahega.', 'err');
+    });
+  } else {
+    showBanner('Browser notification permission blocked hai — visual banner aur bottom pill active rahega.', 'err');
+  }
+}
+
+function showBanner(msg, type) {
+  const b = document.getElementById('statusBanner');
+  b.className = 'status-banner show ' + type;
+  b.textContent = msg;
+}
+function toggleConfirm(show) {
+  document.getElementById('confirmBar').className = show ? 'confirm-bar show' : 'confirm-bar';
+}
+function switchTab(name, btn) {
+  ['holdings', 'orders', 'history', 'funds', 'rules', 'signals', 'sectors'].forEach(t => {
+    document.getElementById('tab-' + t).style.display = t === name ? 'block' : 'none';
+  });
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+function renderRebalanceAlerts(d) {
+  const prefs = loadPrefs();
+  const nr = d.next_rebalance || { date: '--', days_left: 99 };
+  const banner = document.getElementById('rebalAlertBanner');
+  const title = document.getElementById('rebalAlertTitle');
+  const text = document.getElementById('rebalAlertText');
+  const dockText = document.getElementById('dockRebalText');
+  const endHead = document.getElementById('endAlertHeading');
+  const endDet = document.getElementById('endAlertDetail');
+
+  dockText.textContent = nr.days_left === 0
+    ? `REBALANCE TODAY (${nr.date} 3:45 PM+)`
+    : `Next Rebalance: ${nr.date} (${nr.days_left}d left)`;
+
+  endHead.textContent = nr.days_left <= 3
+    ? `🚨 Action Soon: Month-End Rebalance on ${nr.date} (${nr.days_left}d left)`
+    : `⏰ Next Rebalance Scheduled: ${nr.date} (${nr.days_left}d left)`;
+  endDet.textContent = `Execution window: ${nr.date} 3:45 PM+ IST (CAS close) -> Refresh LTP -> Trigger Rebalance -> Push CSVs to GitHub.`;
+
+  if (prefs.alerts && nr.days_left <= 5) {
+    banner.classList.add('show');
+    if (nr.days_left === 0) {
+      title.textContent = 'REBALANCE DUE TODAY (3:45 PM+ IST):';
+      text.textContent = `Aaj month-end (${nr.date}) hai! Market close ke baad Top-8 FPI 150 rebalance execute karein.`;
+    } else {
+      title.textContent = `Upcoming Rebalance Alert (${nr.days_left} days left):`;
+      text.textContent = `Agla rebalance ${nr.date} ko 3:45 PM+ IST par schedule hai — NIFTY ${d.regime} par hai.`;
+    }
+  } else {
+    banner.classList.remove('show');
+  }
+}
+
+function renderEquityChart(navHist) {
+  const wrap = document.getElementById('equitySvgWrap');
+  if (!navHist || !navHist.length) {
+    wrap.innerHTML = '<div style="color:var(--muted);font-size:12px;">No NAV history yet.</div>';
+    return;
+  }
+  const W = 600, H = 185, padL = 46, padR = 16, padT = 16, padB = 26;
+  const ptsP = navHist.map(r => Number(r.Port_Ret_Pct));
+  const ptsN = navHist.map(r => Number(r.NIFTY_Ret_Pct));
+  const allVals = [...ptsP, ...ptsN, 0];
+  let minY = Math.min(...allVals), maxY = Math.max(...allVals);
+  if (maxY - minY < 0.5) { minY -= 0.4; maxY += 0.4; }
+  const xPos = (idx) => navHist.length === 1 ? (padL + (W - padL - padR) / 2) : padL + (idx / (navHist.length - 1)) * (W - padL - padR);
+  const yPos = (val) => padT + ((maxY - val) / (maxY - minY)) * (H - padT - padB);
+  const linePath = (arr) => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xPos(i).toFixed(1)},${yPos(v).toFixed(1)}`).join(' ');
+  const y0 = yPos(0).toFixed(1);
+
+  const dotsP = ptsP.map((v, i) => `<circle cx="${xPos(i).toFixed(1)}" cy="${yPos(v).toFixed(1)}" r="4.2" fill="var(--green)" />`).join('');
+  const dotsN = ptsN.map((v, i) => `<circle cx="${xPos(i).toFixed(1)}" cy="${yPos(v).toFixed(1)}" r="3.2" fill="var(--muted)" />`).join('');
+  const labelsX = navHist.map((r, i) => `<text x="${xPos(i).toFixed(1)}" y="${H - 6}" fill="var(--muted)" font-size="10" text-anchor="middle">${String(r.Date).slice(5)}</text>`).join('');
+
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%">
+    <line x1="${padL}" y1="${y0}" x2="${W - padR}" y2="${y0}" stroke="var(--row-border)" stroke-width="1" />
+    <text x="${padL - 6}" y="${yPos(maxY) + 4}" fill="var(--muted)" font-size="10" text-anchor="end">${sgnPct(maxY)}</text>
+    <text x="${padL - 6}" y="${yPos(minY) + 4}" fill="var(--muted)" font-size="10" text-anchor="end">${sgnPct(minY)}</text>
+    <path d="${linePath(ptsN)}" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="4 3" />
+    <path d="${linePath(ptsP)}" fill="none" stroke="var(--green)" stroke-width="2.5" />
+    ${dotsN}${dotsP}${labelsX}
+  </svg>`;
+}
+
+function render(d) {
+  lastSnapshotData = d;
+  document.getElementById('subMeta').textContent = `As Of ${d.as_of} · Last Rebalance: ${d.last_rebalance_date} · Ledger: paper_ledger.csv`;
+  const rb = document.getElementById('regimeBadge');
+  rb.textContent = `NIFTY ${d.regime} (${Number(d.nifty_now).toLocaleString('en-IN')} vs EMA200 ${Number(d.nifty_ema200).toLocaleString('en-IN')})`;
+  rb.className = 'badge ' + (d.regime === 'RISK-ON' ? 'on' : 'off');
+
+  const bb = document.getElementById('brentBadge');
+  if (d.brent_usd !== null) {
+    const hot = d.brent_usd > 95;
+    bb.textContent = `Brent Crude: $${d.brent_usd.toFixed(2)} ${hot ? '(> $95 RISK!)' : '(SAFE < $95)'}`;
+    bb.className = 'badge ' + (hot ? 'off' : 'on');
+  }
+
+  const vb = document.getElementById('vixBadge');
+  if (d.india_vix !== null) {
+    const highVix = d.india_vix > 18;
+    vb.textContent = `India VIX: ${d.india_vix.toFixed(2)} ${highVix ? '(HIGH > 18)' : '(CALM < 18)'}`;
+    vb.className = 'badge ' + (highVix ? 'warn' : 'on');
+  }
+
+  if (d.next_rebalance) {
+    document.getElementById('nextRebalBadge').textContent =
+      `Next Rebalance: ${d.next_rebalance.date} 3:45 PM+ (${d.next_rebalance.days_left}d left)`;
+  }
+
+  renderRebalanceAlerts(d);
+
+  const pnlRs = d.nav_inr - d.starting_capital;
+  document.getElementById('kpiNav').textContent = inr(d.nav_inr);
+  document.getElementById('kpiRet').innerHTML = `<span class="${pnlRs >= 0 ? 'pos' : 'neg'}">${pnlRs >= 0 ? '+' : ''}${inr(pnlRs)} (${sgnPct(d.port_ret_pct)})</span>`;
+  document.getElementById('kpiAlpha').innerHTML = `<span class="${d.alpha_pct >= 0 ? 'pos' : 'neg'}">${sgnPct(d.alpha_pct)} Alpha</span>`;
+  document.getElementById('kpiNifty').textContent = `NIFTY ${Number(d.nifty_now).toLocaleString('en-IN')} (${sgnPct(d.nifty_ret_pct)})`;
+  document.getElementById('kpiDeployed').textContent = inr(d.deployed_inr);
+  document.getElementById('kpiIdle').textContent = `Idle Cash: ${inr(d.idle_cash_inr)}`;
+  document.getElementById('kpiCharges').textContent = inr(d.entry_charges_inr);
+  document.getElementById('kpiCount').textContent = `${d.holdings.length} / 8`;
+  document.getElementById('kpiRebalDate').textContent = `Entry Base: ${d.last_rebalance_date}`;
+
+  renderEquityChart(d.nav_history || []);
+
+  const bars = document.getElementById('barsContainer');
+  if (!d.holdings.length) {
+    bars.innerHTML = '<div style="color:var(--muted);font-size:13px;">100% Idle Cash (RISK-OFF Defense Active)</div>';
+  } else {
+    const maxVal = Math.max(...d.holdings.map(h => h.Stock_INR), 25000);
+    bars.innerHTML = d.holdings.map(h => {
+      const w = Math.max(4, Math.round((h.Stock_INR / maxVal) * 100));
+      const c = h.Net_PnL_INR >= 0 ? 'var(--green)' : 'var(--accent)';
+      return `<div class="bar-row">
+        <div><strong>${h.Symbol}</strong> <span style="color:var(--muted)">(${h.Qty})</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${w}%;background:${c};"></div></div>
+        <div class="num ${h.Net_PnL_Pct >= 0 ? 'pos' : 'neg'}">${sgnPct(h.Net_PnL_Pct)}</div>
+      </div>`;
+    }).join('');
+  }
+
+  const showReason = loadPrefs().reasons;
+  const rCls = showReason ? 'col-reason' : 'col-reason hidden';
+
+  // Broker-Style Positions Table
+  document.getElementById('cntHold').textContent = d.holdings.length;
+  document.getElementById('tab-holdings').innerHTML = !d.holdings.length
+    ? '<p style="color:var(--muted);font-size:13px;">There are no open positions in your paper trading account yet.</p>'
+    : `<table><thead><tr>
+        <th>Symbol</th><th>Exchange</th><th>Buy/Sell</th><th>Product</th><th class="num">Net Qty</th>
+        <th class="num">Avg Trade Price</th><th class="num">Last (LTP)</th><th class="num">Unrealized PnL</th>
+        <th class="num">Net %</th><th class="num">vs EMA200</th><th>Health</th><th class="num">Stock Value</th>
+        <th class="${rCls}">Selection Basis / Reason</th>
+      </tr></thead><tbody>${d.holdings.map(h => {
+        const hp = h.Health === 'HEALTHY' ? 'pill-buy' : h.Health === 'WATCH' ? 'pill-cap' : 'pill-bad';
+        return `<tr>
+          <td><strong>${h.Symbol}</strong><div style="font-size:10.5px;color:var(--muted)">${h.Industry}</div></td>
+          <td>NSE</td>
+          <td><span class="pill pill-buy">BUY</span></td>
+          <td><span class="pill pill-skip">CNC</span></td>
+          <td class="num"><strong>${h.Qty}</strong></td>
+          <td class="num">${inr(h.Entry)}</td>
+          <td class="num">${inr(h.LTP)}</td>
+          <td class="num ${h.Net_PnL_INR >= 0 ? 'pos' : 'neg'}"><strong>${h.Net_PnL_INR >= 0 ? '+' : ''}${inr(h.Net_PnL_INR)}</strong></td>
+          <td class="num ${h.Net_PnL_Pct >= 0 ? 'pos' : 'neg'}">${sgnPct(h.Net_PnL_Pct)}</td>
+          <td class="num ${h.Dist_EMA200_Pct >= 0 ? 'pos' : 'neg'}">${sgnPct(h.Dist_EMA200_Pct)}</td>
+          <td><span class="pill ${hp}">${h.Health}</span></td>
+          <td class="num">${inr(h.Stock_INR)}</td>
+          <td class="${rCls}" style="color:var(--muted); font-size:11.5px;">${h.Reason || ''}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`;
+
+  // Broker-Style Orders Table
+  const obs = d.order_book || [];
+  document.getElementById('cntOrders').textContent = obs.length;
+  document.getElementById('tab-orders').innerHTML = !obs.length
+    ? '<p style="color:var(--muted);font-size:13px;">No orders logged yet.</p>'
+    : `<table><thead><tr>
+        <th>Order ID</th><th>Timestamp (IST)</th><th>Exchange</th><th>Buy/Sell</th><th>Product</th><th>Symbol</th>
+        <th class="num">Qty</th><th class="num">Avg Price ₹</th><th class="num">Gross ₹</th><th class="num">CNC Charges</th>
+        <th class="num">Net ₹</th><th>Status</th><th class="${rCls}">Order Reason / Basis</th>
+      </tr></thead><tbody>${obs.map(o => {
+        const sp = o.Side === 'BUY' ? 'pill-buy' : 'pill-bad';
+        return `<tr>
+          <td style="color:var(--muted)">${o.Order_ID}</td>
+          <td>${o.Timestamp_IST}</td>
+          <td>NSE</td>
+          <td><span class="pill ${sp}">${o.Side}</span></td>
+          <td><span class="pill pill-skip">CNC</span></td>
+          <td><strong>${o.Symbol}</strong></td>
+          <td class="num">${o.Qty}</td>
+          <td class="num">${inr(o.Price_INR)}</td>
+          <td class="num">${inr(o.Gross_INR)}</td>
+          <td class="num">${inr(o.CNC_Charges_INR)}</td>
+          <td class="num"><strong>${inr(o.Net_INR)}</strong></td>
+          <td><span class="pill pill-buy">${o.Status}</span></td>
+          <td class="${rCls}" style="color:var(--muted); font-size:11.5px;">${o.Reason}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`;
+
+  // Closed Positions Table
+  document.getElementById('cntHist').textContent = d.history.length;
+  document.getElementById('tab-history').innerHTML = !d.history.length
+    ? '<p style="color:var(--muted);font-size:13px;">No closed positions yet. Completed month-end exits appear here with Realized PnL &amp; Exit Reason.</p>'
+    : `<table><thead><tr>
+        <th>Symbol</th><th>Exchange</th><th>Product</th><th>Entry</th><th>Exit</th><th class="num">Net Qty</th>
+        <th class="num">Avg Entry ₹</th><th class="num">Exit ₹</th><th class="num">Charges</th>
+        <th class="num">Realized PnL</th><th class="num">Net %</th><th>Exit Reason</th>
+      </tr></thead><tbody>${d.history.map(t => `<tr>
+        <td><strong>${t.Symbol}</strong><div style="font-size:10.5px;color:var(--muted)">${t.Industry}</div></td>
+        <td>NSE</td><td><span class="pill pill-skip">CNC</span></td>
+        <td>${String(t.Entry_Date).slice(0,10)}</td><td>${String(t.Exit_Date).slice(0,10)}</td>
+        <td class="num">${t.Qty}</td><td class="num">${inr(t.Entry_Price)}</td><td class="num">${inr(t.Exit_Price)}</td>
+        <td class="num">${inr(t.Total_Charges_INR)}</td>
+        <td class="num ${t.Realized_PnL_INR >= 0 ? 'pos' : 'neg'}"><strong>${t.Realized_PnL_INR >= 0 ? '+' : ''}${inr(t.Realized_PnL_INR)}</strong></td>
+        <td class="num ${t.Net_Ret_Pct >= 0 ? 'pos' : 'neg'}">${sgnPct(t.Net_Ret_Pct)}</td>
+        <td style="color:var(--muted); font-size:11.5px;">${t.Exit_Reason || ''}</td>
+      </tr>`).join('')}</tbody></table>`;
+
+  // Funds Tab
+  const realizedTot = (d.history || []).reduce((acc, r) => acc + Number(r.Realized_PnL_INR || 0), 0);
+  const unrealTot = (d.holdings || []).reduce((acc, h) => acc + Number(h.Net_PnL_INR || 0), 0);
+  document.getElementById('tab-funds').innerHTML = `
+    <div class="sector-grid" style="grid-template-columns:repeat(auto-fit, minmax(230px, 1fr));">
+      <div class="sec-card"><div class="lbl" style="font-size:11px;color:var(--muted)">STARTING PAPER CAPITAL</div><div style="font-size:20px;font-weight:700;margin-top:6px;">${inr(d.starting_capital)}</div><div class="sec-stats"><span>Slot Sizing</span><span>8 Slots × ₹25,000</span></div></div>
+      <div class="sec-card"><div class="lbl" style="font-size:11px;color:var(--muted)">USED MARGIN (EQUITY CNC)</div><div style="font-size:20px;font-weight:700;margin-top:6px;">${inr(d.deployed_inr)}</div><div class="sec-stats"><span>CNC Leverage</span><span>1.0x Delivery</span></div></div>
+      <div class="sec-card lead"><div class="lbl" style="font-size:11px;color:var(--muted)">AVAILABLE / IDLE CASH</div><div style="font-size:20px;font-weight:700;margin-top:6px;" class="pos">${inr(d.idle_cash_inr)}</div><div class="sec-stats"><span>Whole-Share Residue</span><span>Ready for Rebalance</span></div></div>
+      <div class="sec-card"><div class="lbl" style="font-size:11px;color:var(--muted)">UNREALIZED + REALIZED PNL</div><div style="font-size:20px;font-weight:700;margin-top:6px;" class="${unrealTot+realizedTot >= 0 ? 'pos':'neg'}">${inr(unrealTot + realizedTot)}</div><div class="sec-stats"><span>Charges Paid: ${inr(d.entry_charges_inr)}</span><span>Realized: ${inr(realizedTot)}</span></div></div>
+    </div>`;
+
+  // Signals Table
+  document.getElementById('cntSig').textContent = d.signals.length;
+  document.getElementById('tab-signals').innerHTML = `<table><thead><tr>
+      <th>Rank</th><th>Symbol</th><th>Industry</th><th class="num">Close ₹</th><th class="num">EMA200</th>
+      <th class="num">126d Ret</th><th class="num">63d Vol</th><th class="num">Score</th><th>Sector</th><th>Signal</th>
+    </tr></thead><tbody>${d.signals.map(s => {
+      const cls = String(s.Signal).startsWith('BUY') ? 'pill-buy' : String(s.Signal).includes('CAP') ? 'pill-cap' : 'pill-skip';
+      return `<tr>
+        <td>${s.Rank}</td><td><strong>${s.Symbol}</strong></td><td style="color:var(--muted)">${s.Industry}</td>
+        <td class="num">${inr(s.Close)}</td><td class="num">${inr(s.EMA200)}</td>
+        <td class="num pos">${sgnPct(s.Ret_126d_Pct)}</td><td class="num">${Number(s.Vol_63d_Pct).toFixed(1)}%</td>
+        <td class="num"><strong>${Number(s.RiskAdj_Score).toFixed(2)}</strong></td>
+        <td>${s.Sector_Status}</td><td><span class="pill ${cls}">${s.Signal}</span></td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+
+  // Sector Heatmap
+  const secs = d.sectors || [];
+  document.getElementById('cntSec').textContent = secs.length;
+  document.getElementById('tab-sectors').innerHTML = `<div class="sector-grid">${secs.map(s => {
+    const isLead = s.Status === 'LEADING';
+    return `<div class="sec-card ${isLead ? 'lead' : 'lag'}">
+      <div class="sec-title"><span>${s.Sector}</span><span class="pill ${isLead ? 'pill-buy' : 'pill-bad'}">${s.Status}</span></div>
+      <div class="sec-stats"><span>RS 20D: <strong class="${s.RS20_Pct >= 0 ? 'pos' : 'neg'}">${sgnPct(s.RS20_Pct)}</strong></span><span>RS 60D: <strong class="${s.RS60_Pct >= 0 ? 'pos' : 'neg'}">${sgnPct(s.RS60_Pct)}</strong></span></div>
+      <div class="sec-stats"><span>${s.Stocks} Stocks</span><span>${s.Above_EMA200 ? 'Above EMA200' : 'Below EMA200'}</span></div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+async function loadSnapshot(manual = false) {
+  const btn = document.getElementById('btnRefresh');
+  btn.disabled = true;
+  btn.textContent = '⏳ Fetching...';
+  try {
+    const res = await fetch('/api/snapshot');
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || 'Snapshot failed');
+    render(json.data);
+    if (manual) showBanner(`Live prices refreshed as of ${json.data.as_of}.`, 'ok');
+  } catch (e) {
+    showBanner('Error: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Refresh LTP';
+  }
+}
+
+async function runRebalance() {
+  toggleConfirm(false);
+  const btn = document.getElementById('btnRebalPrompt');
+  const cBtn = document.getElementById('btnConfirmRebal');
+  btn.disabled = true;
+  cBtn.disabled = true;
+  showBanner('Running live NIFTY INDIA FPI 150 scan & rebalance (takes ~5-10s)...', 'ok');
+  try {
+    const res = await fetch('/api/rebalance', { method: 'POST' });
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || 'Rebalance failed');
+    const r = json.rebalance;
+    render(r.snapshot);
+    showBanner(
+      `Rebalance Complete (${r.rebalance_date} | ${r.regime}) — Kept: [${r.kept.join(', ')}] | Sold: [${r.sold.join(', ') || 'None'}] | Bought: [${r.bought.join(', ') || 'None'}]`,
+      'ok'
+    );
+  } catch (e) {
+    showBanner('Rebalance Error: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    cBtn.disabled = false;
+  }
+}
+
+applyPrefs();
+loadSnapshot(false);
+</script>
+</body>
+</html>

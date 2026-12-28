@@ -1,0 +1,8 @@
+{
+  "starting_capital": 200000.0,
+  "nifty_entry": 25280.4,
+  "entry_date": "2026-12-24",
+  "last_rebalance_date": "2026-12-24",
+  "unallocated_cash_inr": 0.0,
+  "regime": "RISK-ON"
+}
