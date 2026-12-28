@@ -192,6 +192,12 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     background: transparent !important;
     height: 2.4rem !important;
   }}
+  [data-testid="stHeader"] button,
+  [data-testid="stHeader"] span,
+  [data-testid="stHeader"] svg {{
+    color: {t['text']} !important;
+    fill: {t['text']} !important;
+  }}
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 97.5vw !important;
     width: 100% !important;
@@ -244,8 +250,15 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: #ffffff !important;
     opacity: 1 !important;
   }}
-  div[data-testid="stRadio"] label > div:first-child {{
+  div[data-testid="stRadio"] label > div:not(:has(p)):not(:has(span)),
+  div[data-testid="stRadio"] label input[type="radio"] {{
     display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+    margin: 0 !important;
+  }}
+  div[data-testid="stRadio"] label {{
+    white-space: nowrap !important;
   }}
   div[data-testid="stRadio"] p {{
     color: inherit !important;
@@ -269,6 +282,15 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     font-size: 12.5px !important;
     font-weight: 500 !important;
+  }}
+  [data-testid="stCheckbox"] input:checked + div,
+  [data-testid="stCheckbox"] label span:has(svg) {{
+    background-color: {t['accent']} !important;
+    border-color: {t['accent']} !important;
+  }}
+  [data-testid="stTooltipIcon"] svg {{
+    stroke: {t['muted']} !important;
+    color: {t['muted']} !important;
   }}
   /* Force Apple Segmented Tabs to have crisp visible text in BOTH Light and Dark themes */
   .stTabs [data-baseweb="tab-list"] {{
@@ -872,7 +894,7 @@ def main() -> None:
 
     t = inject_theme_css(st.session_state["aq_theme"])
 
-    c_brand, c_th, c_auto, c_rf = st.columns([3.8, 3.6, 0.9, 1.0], gap="small")
+    c_brand, c_th, c_auto, c_rf = st.columns([2.7, 5.0, 0.85, 0.85], gap="small")
     with c_brand:
         render_html(
             f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
