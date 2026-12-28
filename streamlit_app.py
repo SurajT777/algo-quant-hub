@@ -1,11 +1,14 @@
 """24/7 Cloud Read-Only Live Terminal for Streamlit Community Cloud.
 
-Apple 2027 floating glassmorphism design with theme customizer (5 presets),
-broker-style Positions / Orders / Closed Position / Funds / Rules tabs,
-and active Month-End Rebalance Alerts.
+Dhan-inspired institutional layout + Apple 2027 clarity:
+- Google Fonts: Plus Jakarta Sans & Inter with tabular numerals
+- 5 Themes: Dhan Dark (Default), Dhan Light, Apple Dark, Apple Light, Midnight OLED
+- Dhan-style 2-column desk: Left FPI 150 Watchlist + Right Broker Workspace
+- Color-coded HTML broker tables (Positions, Orders, Closed Position, Funds, Sectors, Rules)
 """
 
 from datetime import date, datetime, timedelta
+import html
 import json
 import math
 from pathlib import Path
@@ -26,100 +29,281 @@ META_JSON = BACKTESTS / "paper_meta.json"
 
 
 st.set_page_config(
-    page_title="Algo Quant Hub — FPI 150 Terminal",
+    page_title="Algo Quant Terminal — FPI 150",
     page_icon="📈",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 THEMES = {
+    "Dhan Dark": {
+        "bg": "#11151d",
+        "bg2": "#161b26",
+        "card": "#181e29",
+        "card_hover": "#1f2735",
+        "border": "#262f40",
+        "text": "#eef2f6",
+        "muted": "#8b97ab",
+        "accent": "#2563eb",
+        "green": "#22c55e",
+        "green_bg": "rgba(34, 197, 94, 0.14)",
+        "red": "#ef4444",
+        "red_bg": "rgba(239, 68, 68, 0.14)",
+        "amber": "#f59e0b",
+        "amber_bg": "rgba(245, 158, 11, 0.14)",
+    },
+    "Dhan Light": {
+        "bg": "#f5f7fa",
+        "bg2": "#eef2f6",
+        "card": "#ffffff",
+        "card_hover": "#f8fafc",
+        "border": "#e2e8f0",
+        "text": "#0f172a",
+        "muted": "#64748b",
+        "accent": "#0071e3",
+        "green": "#16a34a",
+        "green_bg": "rgba(22, 163, 74, 0.11)",
+        "red": "#dc2626",
+        "red_bg": "rgba(220, 38, 38, 0.10)",
+        "amber": "#d97706",
+        "amber_bg": "rgba(217, 119, 6, 0.12)",
+    },
     "Apple Dark Glass": {
         "bg": "#0b0f19",
-        "card": "rgba(24, 29, 44, 0.72)",
-        "border": "rgba(255, 255, 255, 0.14)",
+        "bg2": "#111827",
+        "card": "rgba(23, 29, 44, 0.78)",
+        "card_hover": "rgba(32, 40, 60, 0.88)",
+        "border": "rgba(255, 255, 255, 0.12)",
         "text": "#f5f5f7",
-        "muted": "#a1a1aa",
+        "muted": "#98a2b3",
         "accent": "#0a84ff",
+        "green": "#30d158",
+        "green_bg": "rgba(48, 209, 88, 0.14)",
+        "red": "#ff453a",
+        "red_bg": "rgba(255, 69, 58, 0.14)",
+        "amber": "#ff9f0a",
+        "amber_bg": "rgba(255, 159, 10, 0.15)",
     },
     "Apple Light Glass": {
-        "bg": "#f5f5f7",
-        "card": "rgba(255, 255, 255, 0.80)",
-        "border": "rgba(0, 0, 0, 0.09)",
+        "bg": "#f2f4f8",
+        "bg2": "#e8edf5",
+        "card": "rgba(255, 255, 255, 0.84)",
+        "card_hover": "#ffffff",
+        "border": "rgba(15, 23, 42, 0.09)",
         "text": "#1d1d1f",
         "muted": "#6e6e73",
         "accent": "#0071e3",
-    },
-    "Cupertino Frost": {
-        "bg": "#e7eef8",
-        "card": "rgba(248, 251, 255, 0.75)",
-        "border": "rgba(148, 163, 184, 0.35)",
-        "text": "#0f172a",
-        "muted": "#475569",
-        "accent": "#0284c7",
+        "green": "#169c3d",
+        "green_bg": "rgba(22, 156, 61, 0.12)",
+        "red": "#d72c20",
+        "red_bg": "rgba(215, 44, 32, 0.11)",
+        "amber": "#c76a00",
+        "amber_bg": "rgba(245, 158, 11, 0.14)",
     },
     "Midnight OLED": {
         "bg": "#000000",
-        "card": "rgba(18, 19, 24, 0.86)",
-        "border": "rgba(255, 255, 255, 0.12)",
+        "bg2": "#0a0c10",
+        "card": "#111318",
+        "card_hover": "#181b22",
+        "border": "#222631",
         "text": "#fafafa",
         "muted": "#8e8e93",
         "accent": "#38bdf8",
-    },
-    "System Auto": {
-        "bg": "#0f172a",
-        "card": "rgba(30, 41, 59, 0.74)",
-        "border": "rgba(255, 255, 255, 0.12)",
-        "text": "#f8fafc",
-        "muted": "#94a3b8",
-        "accent": "#3b82f6",
+        "green": "#22c55e",
+        "green_bg": "rgba(34, 197, 94, 0.14)",
+        "red": "#ef4444",
+        "red_bg": "rgba(239, 68, 68, 0.14)",
+        "amber": "#f59e0b",
+        "amber_bg": "rgba(245, 158, 11, 0.15)",
     },
 }
 
 
-def inject_apple_glass_css(theme_name: str) -> None:
-    t = THEMES.get(theme_name, THEMES["Apple Dark Glass"])
-    st.markdown(
-        f"""
-        <style>
-        .stApp {{
-            background-color: {t['bg']};
-            background-image: radial-gradient(at 15% 10%, rgba(10,132,255,0.14) 0px, transparent 48%),
-                              radial-gradient(at 85% 15%, rgba(48,209,88,0.10) 0px, transparent 45%);
-            color: {t['text']};
-        }}
-        [data-testid="stMetric"] {{
-            background: {t['card']};
-            backdrop-filter: blur(22px) saturate(180%);
-            border: 1px solid {t['border']};
-            border-radius: 20px;
-            padding: 14px 16px;
-            box-shadow: 0 12px 30px rgba(0,0,0,0.16);
-        }}
-        [data-testid="stDataFrame"] {{
-            background: {t['card']};
-            border: 1px solid {t['border']};
-            border-radius: 18px;
-            padding: 6px;
-        }}
-        .stTabs [data-baseweb="tab-list"] {{
-            background: {t['card']};
-            border: 1px solid {t['border']};
-            border-radius: 999px;
-            padding: 5px;
-            gap: 4px;
-        }}
-        .stTabs [data-baseweb="tab"] {{
-            border-radius: 999px;
-            padding: 6px 14px;
-            color: {t['muted']};
-        }}
-        .stTabs [aria-selected="true"] {{
-            background: {t['accent']} !important;
-            color: #ffffff !important;
-        }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+def render_html(raw: str) -> None:
+    """Render HTML cleanly without 4-space markdown code-block accidental triggers."""
+    clean = "\n".join(line.lstrip() for line in raw.splitlines())
+    st.markdown(clean, unsafe_allow_html=True)
+
+
+def esc(val: object) -> str:
+    return html.escape(str(val))
+
+
+def inr(val: float) -> str:
+    return f"₹{val:,.2f}"
+
+
+def sgn_pct(val: float) -> str:
+    return f"{val:+.2f}%"
+
+
+def inject_theme_css(theme_name: str) -> dict[str, str]:
+    t = THEMES.get(theme_name, THEMES["Dhan Dark"])
+    css = f"""
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {{
+    --aq-bg: {t['bg']};
+    --aq-bg2: {t['bg2']};
+    --aq-card: {t['card']};
+    --aq-hover: {t['card_hover']};
+    --aq-border: {t['border']};
+    --aq-text: {t['text']};
+    --aq-muted: {t['muted']};
+    --aq-accent: {t['accent']};
+    --aq-green: {t['green']};
+    --aq-green-bg: {t['green_bg']};
+    --aq-red: {t['red']};
+    --aq-red-bg: {t['red_bg']};
+    --aq-amber: {t['amber']};
+    --aq-amber-bg: {t['amber_bg']};
+  }}
+  html, body, .stApp, [class*="css"] {{
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+    color: var(--aq-text) !important;
+  }}
+  .stApp {{
+    background-color: var(--aq-bg) !important;
+  }}
+  [data-testid="stHeader"] {{
+    background: transparent !important;
+  }}
+  .block-container {{
+    padding-top: 1.2rem !important;
+    padding-bottom: 2rem !important;
+    max-width: 1460px !important;
+  }}
+  /* Hide noisy Streamlit labels on top controls */
+  [data-testid="stSelectbox"] > div > div {{
+    background: var(--aq-card) !important;
+    border: 1px solid var(--aq-border) !important;
+    border-radius: 10px !important;
+    color: var(--aq-text) !important;
+    font-size: 13px !important;
+  }}
+  [data-testid="stButton"] > button {{
+    background: var(--aq-card) !important;
+    border: 1px solid var(--aq-border) !important;
+    color: var(--aq-text) !important;
+    border-radius: 10px !important;
+    font-weight: 600 !important;
+    font-size: 13px !important;
+    padding: 0.45rem 0.9rem !important;
+  }}
+  [data-testid="stButton"] > button:hover {{
+    border-color: var(--aq-accent) !important;
+    background: var(--aq-hover) !important;
+  }}
+  /* Tabs styled like Dhan top broker strip */
+  .stTabs [data-baseweb="tab-list"] {{
+    background: transparent !important;
+    border-bottom: 1px solid var(--aq-border) !important;
+    gap: 18px !important;
+    padding-bottom: 0 !important;
+  }}
+  .stTabs [data-baseweb="tab"] {{
+    background: transparent !important;
+    color: var(--aq-muted) !important;
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important;
+    font-weight: 600 !important;
+    font-size: 13.5px !important;
+    padding: 8px 4px 10px !important;
+    border-radius: 0 !important;
+  }}
+  .stTabs [aria-selected="true"] {{
+    color: var(--aq-text) !important;
+    border-bottom: 2px solid var(--aq-accent) !important;
+  }}
+  /* Custom Dhan-style components */
+  .aq-topbar {{
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 14px;
+    padding: 12px 18px; margin-bottom: 10px;
+  }}
+  .aq-brand {{ display: flex; align-items: center; gap: 12px; }}
+  .aq-logo {{
+    width: 34px; height: 34px; border-radius: 9px;
+    background: linear-gradient(135deg, var(--aq-green), var(--aq-accent));
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-weight: 800; font-size: 14px; font-family: 'Plus Jakarta Sans', sans-serif;
+  }}
+  .aq-title {{ font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; }}
+  .aq-sub {{ font-size: 11.5px; color: var(--aq-muted); margin-top: 1px; }}
+  .aq-ticker {{
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    background: var(--aq-bg2); border: 1px solid var(--aq-border); border-radius: 10px;
+    padding: 8px 14px; margin-bottom: 12px; font-size: 12px; font-variant-numeric: tabular-nums;
+  }}
+  .aq-chip {{
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+    border-radius: 6px; font-weight: 600; font-size: 11.5px;
+    border: 1px solid var(--aq-border); background: var(--aq-card);
+  }}
+  .aq-alert {{
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+    background: var(--aq-amber-bg); border: 1px solid rgba(245,158,11,0.35); border-left: 3px solid var(--aq-amber);
+    border-radius: 10px; padding: 9px 14px; margin-bottom: 12px; font-size: 12.5px;
+  }}
+  .aq-kpi-grid {{
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px;
+  }}
+  @media (max-width: 980px) {{ .aq-kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  .aq-kpi {{
+    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 12px;
+    padding: 13px 15px;
+  }}
+  .aq-kpi-lbl {{ font-size: 11px; color: var(--aq-muted); font-weight: 500; }}
+  .aq-kpi-val {{
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+    font-size: 20px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+  }}
+  .aq-kpi-sub {{ font-size: 11.5px; margin-top: 3px; font-variant-numeric: tabular-nums; }}
+  .aq-card {{
+    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 12px; padding: 14px 16px;
+  }}
+  .aq-card-hd {{
+    font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; font-weight: 700;
+    margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
+  }}
+  .aq-watch-row {{
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 6px; border-bottom: 1px solid var(--aq-border); font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .aq-watch-row:last-child {{ border-bottom: none; }}
+  .aq-tbl-wrap {{ overflow-x: auto; background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 12px; }}
+  table.aq-tbl {{ width: 100%; border-collapse: collapse; font-size: 12.2px; font-variant-numeric: tabular-nums; }}
+  table.aq-tbl th {{
+    text-align: left; padding: 10px 11px; font-size: 11px; font-weight: 600;
+    color: var(--aq-muted); border-bottom: 1px solid var(--aq-border); white-space: nowrap;
+    background: var(--aq-bg2);
+  }}
+  table.aq-tbl td {{
+    padding: 10px 11px; border-bottom: 1px solid var(--aq-border); white-space: nowrap;
+  }}
+  table.aq-tbl tr:hover td {{ background: var(--aq-hover); }}
+  table.aq-tbl th.num, table.aq-tbl td.num {{ text-align: right; }}
+  .pos {{ color: var(--aq-green) !important; font-weight: 600; }}
+  .neg {{ color: var(--aq-red) !important; font-weight: 600; }}
+  .pill {{
+    display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 10.5px; font-weight: 700;
+  }}
+  .pill-g {{ background: var(--aq-green-bg); color: var(--aq-green); }}
+  .pill-r {{ background: var(--aq-red-bg); color: var(--aq-red); }}
+  .pill-a {{ background: var(--aq-amber-bg); color: var(--aq-amber); }}
+  .pill-n {{ background: var(--aq-bg2); color: var(--aq-muted); border: 1px solid var(--aq-border); }}
+  .aq-sec-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }}
+  .aq-sec-card {{
+    background: var(--aq-card); border: 1px solid var(--aq-border); border-radius: 10px; padding: 11px 13px;
+  }}
+  .aq-sec-card.lead {{ border-color: rgba(34,197,94,0.4); background: var(--aq-green-bg); }}
+  .aq-sec-card.lag {{ border-color: rgba(239,68,68,0.28); background: var(--aq-red-bg); }}
+</style>
+"""
+    render_html(css)
+    return t
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -158,22 +342,55 @@ def next_month_end_info(as_of_str: str) -> tuple[str, int]:
     return me.strftime("%Y-%m-%d"), days_left
 
 
+def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
+    if nav_df.empty:
+        return "<div style='color:var(--aq-muted);font-size:12px;'>No NAV history yet.</div>"
+    pts_p = nav_df["Port_Ret_Pct"].astype(float).tolist()
+    pts_n = nav_df["NIFTY_Ret_Pct"].astype(float).tolist()
+    dates = [str(d)[5:10] for d in nav_df["Date"].tolist()]
+    W, H, pL, pR, pT, pB = 720, 175, 48, 22, 16, 26
+    vals = pts_p + pts_n + [0.0]
+    min_y, max_y = min(vals), max(vals)
+    if max_y - min_y < 0.5:
+        min_y -= 0.4
+        max_y += 0.4
+
+    def xpos(i: int) -> float:
+        return (pL + (W - pL - pR) / 2) if len(dates) == 1 else pL + (i / (len(dates) - 1)) * (W - pL - pR)
+
+    def ypos(v: float) -> float:
+        return pT + ((max_y - v) / (max_y - min_y)) * (H - pT - pB)
+
+    path_p = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_p))
+    path_n = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_n))
+    dots_p = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="4" fill="{theme["green"]}" />' for i, v in enumerate(pts_p))
+    dots_n = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="3" fill="{theme["muted"]}" />' for i, v in enumerate(pts_n))
+    lbls_x = "".join(f'<text x="{xpos(i):.1f}" y="{H-6}" fill="{theme["muted"]}" font-size="10.5" text-anchor="middle">{esc(d)}</text>' for i, d in enumerate(dates))
+    y0 = ypos(0.0)
+    return (
+        f'<svg viewBox="0 0 {W} {H}" width="100%" height="175" style="display:block;">'
+        f'<line x1="{pL}" y1="{y0:.1f}" x2="{W-pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1" />'
+        f'<text x="{pL-6}" y="{ypos(max_y)+4:.1f}" fill="{theme["muted"]}" font-size="10.5" text-anchor="end">{max_y:+.2f}%</text>'
+        f'<text x="{pL-6}" y="{ypos(min_y)+4:.1f}" fill="{theme["muted"]}" font-size="10.5" text-anchor="end">{min_y:+.2f}%</text>'
+        f'<path d="{path_n}" fill="none" stroke="{theme["muted"]}" stroke-width="2" stroke-dasharray="4 3" />'
+        f'<path d="{path_p}" fill="none" stroke="{theme["green"]}" stroke-width="2.6" />'
+        f'{dots_n}{dots_p}{lbls_x}</svg>'
+    )
+
+
 def main() -> None:
-    c_title, c_theme, c_btn = st.columns([4, 2, 1.3])
-    with c_title:
-        st.title("📈 Algo Quant Hub — FPI 150")
-        st.caption("Apple Spatial Glass Cloud View · Live MTM 24/7 (Run Month-End Rebalances on laptop & sync via git push)")
-    with c_theme:
-        theme_choice = st.selectbox("🎨 Theme", list(THEMES.keys()), index=0, label_visibility="collapsed")
-    with c_btn:
-        if st.button("🔄 Refresh LTP", use_container_width=True):
-            st.cache_data.clear()
-
-    inject_apple_glass_css(theme_choice)
-
     if not LEDGER_CSV.exists():
         st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
         return
+
+    c_sp1, c_th, c_rf = st.columns([5.2, 1.8, 1.1])
+    with c_th:
+        theme_choice = st.selectbox("Theme", list(THEMES.keys()), index=0, label_visibility="collapsed")
+    with c_rf:
+        if st.button("🔄 Refresh LTP", use_container_width=True):
+            st.cache_data.clear()
+
+    theme = inject_theme_css(theme_choice)
 
     meta = json.loads(META_JSON.read_text(encoding="utf-8")) if META_JSON.exists() else {}
     ledger_df = pd.read_csv(LEDGER_CSV)
@@ -184,25 +401,26 @@ def main() -> None:
     as_of, nifty_now, nifty_e200 = prices["^NSEI"]
     _, brent_now, _ = prices["BZ=F"]
     _, vix_now, _ = prices["^INDIAVIX"]
-
     rebal_dt, days_left = next_month_end_info(as_of)
-    if days_left == 0:
-        st.error(f"🚨 **REBALANCE DUE TODAY ({rebal_dt} · 3:45 PM+ IST):** Market close ke baad laptop terminal par Month-End Rebalance execute karein aur CSVs GitHub par push karein!")
-    elif days_left <= 5:
-        st.warning(f"⏰ **Upcoming Month-End Rebalance Alert ({days_left} days left):** Agla rebalance **{rebal_dt} · 3:45 PM+ IST** par schedule hai.")
 
+    last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
     nifty_entry = float(meta.get("nifty_entry", 25280.40))
     nifty_ret = ((nifty_now / nifty_entry) - 1.0) * 100.0
     start_cap = float(meta.get("starting_capital", 200000.0))
     unalloc_cash = float(meta.get("unallocated_cash_inr", 0.0))
 
     ob_df = pd.read_csv(ORDER_BOOK_CSV) if ORDER_BOOK_CSV.exists() else pd.DataFrame()
+    sig_df = pd.read_csv(SIGNAL_CSV) if SIGNAL_CSV.exists() else pd.DataFrame()
+    sec_df = pd.read_csv(SECTOR_CSV) if SECTOR_CSV.exists() else pd.DataFrame()
+    hist_df = pd.read_csv(HISTORY_CSV) if HISTORY_CSV.exists() else pd.DataFrame()
+    nav_df = pd.read_csv(NAV_CSV) if NAV_CSV.exists() else pd.DataFrame()
+
     reason_map = {}
     if not ob_df.empty:
         b_ob = ob_df[ob_df["Side"] == "BUY"]
         reason_map = dict(zip(b_ob["Symbol"], b_ob["Reason"]))
 
-    rows = []
+    holdings = []
     tot_stock, tot_idle, tot_cost = 0.0, unalloc_cash, 0.0
     for _, r in open_df.iterrows():
         sym = r["Symbol"]
@@ -218,111 +436,261 @@ def main() -> None:
         tot_stock += val
         tot_idle += idle
         tot_cost += float(r["Entry_Charges_INR"])
-        rows.append({
+        holdings.append({
             "Symbol": sym,
-            "Exchange": "NSE",
-            "Buy/Sell": "BUY",
-            "Product": "CNC",
-            "Net Qty": qty,
-            "Avg Trade Price ₹": round(float(r["Entry_Price"]), 2),
-            "Last (LTP) ₹": round(ltp, 2),
-            "Unrealized PnL ₹": round(pnl, 2),
-            "Net %": round(pnl_pct, 2),
-            "vs EMA200 %": round(dist_e200, 2),
+            "Industry": str(r.get("Industry", "")),
+            "Qty": qty,
+            "Entry": float(r["Entry_Price"]),
+            "LTP": ltp,
+            "PnL": pnl,
+            "PnL_Pct": pnl_pct,
+            "Dist_E200": dist_e200,
             "Health": health,
-            "Stock Value ₹": round(val, 2),
-            "Selection Basis / Reason": reason_map.get(sym, f"FPI 150 | Leading ({r.get('Industry', '')})"),
+            "Value": val,
+            "Reason": reason_map.get(sym, f"FPI 150 | Leading ({r.get('Industry', '')})"),
         })
 
     nav = tot_stock + tot_idle
+    nav_pnl = nav - start_cap
     port_ret = ((nav / start_cap) - 1.0) * 100.0
     alpha = port_ret - nifty_ret
     regime = "RISK-ON" if nifty_now > nifty_e200 else "RISK-OFF"
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.info(f"**NIFTY {regime}**: {nifty_now:,.2f} vs EMA200 {nifty_e200:,.2f}")
-    if not math.isnan(brent_now):
-        (m2.error if brent_now > 95 else m2.success)(f"**Brent Crude**: ${brent_now:.2f} ({'RISK >$95' if brent_now > 95 else 'SAFE <$95'})")
-    if not math.isnan(vix_now):
-        (m3.warning if vix_now > 18 else m3.success)(f"**India VIX**: {vix_now:.2f} ({'HIGH >18' if vix_now > 18 else 'CALM <18'})")
-    m4.info(f"**Next Rebalance**: {rebal_dt} 3:45 PM+ ({days_left}d left)")
+    # Top Dhan-style Header Card
+    with c_sp1:
+        render_html(
+            f'<div class="aq-topbar" style="margin-bottom:0;">'
+            f'<div class="aq-brand">'
+            f'<div class="aq-logo">AQ</div>'
+            f'<div><div class="aq-title">Algo Quant Terminal · Smart Money FPI 150</div>'
+            f'<div class="aq-sub">As Of {esc(as_of)} · Last Rebalance: {esc(last_rebal)} · Cloud Live View (24/7)</div></div>'
+            f'</div>'
+            f'<span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span>'
+            f'</div>'
+        )
 
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Portfolio NAV (₹2L Base)", f"₹{nav:,.2f}", f"{nav - start_cap:+,.2f} ({port_ret:+.2f}%)")
-    k2.metric("Portfolio Alpha vs NIFTY", f"{alpha:+.2f}%", f"NIFTY {nifty_ret:+.2f}%")
-    k3.metric("Deployed Equity", f"₹{tot_stock:,.2f}", f"Idle Cash ₹{tot_idle:,.2f}")
-    k4.metric("CNC Entry Charges", f"₹{tot_cost:,.2f}", "28.2 bps RT NSE CNC")
-    k5.metric("Active Positions", f"{len(rows)} / 8", f"As Of {as_of}")
+    # Ticker Strip
+    brent_cls = "pill-r" if (not math.isnan(brent_now) and brent_now > 95) else "pill-g"
+    vix_cls = "pill-a" if (not math.isnan(vix_now) and vix_now > 18) else "pill-g"
+    brent_txt = f"${brent_now:.2f}" if not math.isnan(brent_now) else "--"
+    vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
+    render_html(
+        f'<div class="aq-ticker">'
+        f'<span class="aq-chip">NIFTY 50: <strong>{nifty_now:,.2f}</strong> <span class="{"pos" if nifty_ret>=0 else "neg"}">{sgn_pct(nifty_ret)}</span> &nbsp;<span style="color:var(--aq-muted)">EMA200 {nifty_e200:,.2f}</span></span>'
+        f'<span class="aq-chip">Brent Crude: <strong>{brent_txt}</strong> <span class="pill {brent_cls}">{"RISK" if brent_cls=="pill-r" else "SAFE"}</span></span>'
+        f'<span class="aq-chip">India VIX: <strong>{vix_txt}</strong> <span class="pill {vix_cls}">{"HIGH" if vix_cls=="pill-a" else "CALM"}</span></span>'
+        f'<span class="aq-chip">Next Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{days_left}d left</span></span>'
+        f'</div>'
+    )
 
-    if NAV_CSV.exists():
-        nav_df = pd.read_csv(NAV_CSV).set_index("Date")[["Port_Ret_Pct", "NIFTY_Ret_Pct"]]
-        nav_df.columns = ["Portfolio %", "NIFTY 50 %"]
-        st.subheader("Portfolio vs NIFTY 50 Return (%)")
-        st.line_chart(nav_df)
+    if days_left <= 5:
+        msg = (
+            f"REBALANCE DUE TODAY ({rebal_dt} 3:45 PM+ IST) — Laptop se Month-End Rebalance run karke git push karein."
+            if days_left == 0
+            else f"Upcoming Month-End Rebalance Alert ({days_left} days left) — {rebal_dt} 3:45 PM+ IST par rebalance due hai."
+        )
+        render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">REMINDER</span></div>')
 
-    hist_df = pd.read_csv(HISTORY_CSV) if HISTORY_CSV.exists() else pd.DataFrame()
-    t1, t2, t3, t4, t5, t6, t7 = st.tabs([
-        f"Positions ({len(rows)})",
-        f"Orders ({len(ob_df)})",
-        f"Closed Position ({len(hist_df)})",
-        "Funds",
-        "Portfolio & Rules",
-        "Signal Radar",
-        "Sectors",
-    ])
+    # 5 Crisp KPI Cards
+    pnl_cls = "pos" if nav_pnl >= 0 else "neg"
+    alp_cls = "pos" if alpha >= 0 else "neg"
+    render_html(
+        f'<div class="aq-kpi-grid">'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Portfolio NAV (₹2L Base)</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {pnl_cls}">{nav_pnl:+,.2f} ({sgn_pct(port_ret)})</div></div>'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Portfolio Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)}</div></div>'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Current Value (Equity)</div><div class="aq-kpi-val">{inr(tot_stock)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Idle Cash: {inr(tot_idle)}</div></div>'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">CNC Friction Paid</div><div class="aq-kpi-val">{inr(tot_cost)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">28.2 bps Round-Trip NSE CNC</div></div>'
+        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Active Positions</div><div class="aq-kpi-val">{len(holdings)} / 8</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Max 2 / Leading Sector</div></div>'
+        f'</div>'
+    )
 
-    with t1:
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    # Dhan-style 2-Column Desk: Left Watchlist + Right Workspace
+    col_watch, col_main = st.columns([1.15, 3.25], gap="medium")
 
-    with t2:
-        if ob_df.empty:
-            st.info("No orders logged yet.")
+    with col_watch:
+        watch_rows_html = []
+        if not sig_df.empty:
+            for _, sr in sig_df.head(12).iterrows():
+                s_sym = esc(sr["Symbol"])
+                s_ind = esc(sr["Industry"])[:22]
+                s_px = float(sr["Close"])
+                s_ret = float(sr["Ret_126d_Pct"])
+                s_sig = str(sr["Signal"])
+                s_cls = "pos" if s_ret >= 0 else "neg"
+                pill = '<span class="pill pill-g">HOLD/BUY</span>' if s_sig.startswith("BUY") else '<span class="pill pill-n">RADAR</span>'
+                watch_rows_html.append(
+                    f'<div class="aq-watch-row">'
+                    f'<div><strong>{s_sym}</strong> {pill}<div style="font-size:10.5px;color:var(--aq-muted);">{s_ind}</div></div>'
+                    f'<div style="text-align:right;"><div>{inr(s_px)}</div><div class="{s_cls}" style="font-size:11px;">126D {sgn_pct(s_ret)}</div></div>'
+                    f'</div>'
+                )
         else:
-            st.dataframe(ob_df.iloc[::-1], use_container_width=True, hide_index=True)
+            watch_rows_html.append("<div style='color:var(--aq-muted);font-size:12px;'>No watchlist data.</div>")
 
-    with t3:
-        if hist_df.empty:
-            st.info("No closed positions yet. Completed month-end exits appear here.")
-        else:
-            st.dataframe(hist_df, use_container_width=True, hide_index=True)
+        render_html(
+            f'<div class="aq-card">'
+            f'<div class="aq-card-hd"><span>FPI 150 Watchlist</span><span class="pill pill-n">TOP 12</span></div>'
+            f'{"".join(watch_rows_html)}'
+            f'</div>'
+        )
 
-    with t4:
-        f1, f2, f3, f4 = st.columns(4)
-        f1.metric("Starting Paper Capital", f"₹{start_cap:,.2f}", "8 Slots × ₹25,000")
-        f2.metric("Used Margin (CNC)", f"₹{tot_stock:,.2f}", "1.0x Delivery")
-        f3.metric("Available / Idle Cash", f"₹{tot_idle:,.2f}", "Whole-share residue")
-        realized = float(hist_df["Realized_PnL_INR"].sum()) if not hist_df.empty and "Realized_PnL_INR" in hist_df.columns else 0.0
-        f4.metric("Realized + Unrealized", f"₹{realized + (nav - start_cap):,.2f}", f"Charges ₹{tot_cost:,.2f}")
+    with col_main:
+        t_pos, t_ord, t_cls, t_fnd, t_cur, t_sec, t_rul = st.tabs([
+            f"Positions ({len(holdings)})",
+            f"Orders ({len(ob_df)})",
+            f"Closed Position ({len(hist_df)})",
+            "Funds",
+            "Performance Curve",
+            f"Sectors ({len(sec_df)})",
+            "Strategy Rules",
+        ])
 
-    with t5:
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown("""
-### 1. Stock Selection Basis (Why We Buy)
-- **Universe:** `NIFTY INDIA FPI 150` (148 institutional stocks, `>= 252 trading days` age guard).
-- **Market Regime:** `NIFTY 50 > EMA(200)` (`RISK-ON`), warna 100% Cash.
-- **Leading Sector Gate:** NSE Industry `> Sector EMA(200)` aur `20D` ya `60D` return NIFTY se tez.
-- **Ranking Score:** `126D Return / 63D Volatility` (sirf `Close > EMA(200)` aur `+126D Return`).
-- **Diversification:** Top-8 picks, **Max 2 stocks/sector**, `₹25,000` slot whole NSE shares.
-""")
-        with c2:
-            st.markdown("""
-### 2. Square-Off & Friction Rules
-- **Rebalance Timing:** NSE Calendar Month-End (`3:45 PM+ IST` CAS close ke baad) → next Open execution.
-- **Hold Winners:** Continuing Top-8 holdings ko hold rakhte hain (no unnecessary brokerage churn).
-- **Square-Off:** Top-8 ya Leading Sector se girne par `SELL`, ya `NIFTY <= EMA(200)` par 100% square-off.
-- **Costs & Stress Proof:** 28.2 bps NSE CNC + 20% STCG modeled; 5Y post-tax **+34.88% CAGR**, **-14.70% MaxDD**, **1.70 Sharpe**, **2.37 Calmar**.
-""")
+        with t_pos:
+            if not holdings:
+                render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">There are no open positions in your paper trading account yet.</div>')
+            else:
+                trs = []
+                for h in holdings:
+                    p_cls = "pos" if h["PnL"] >= 0 else "neg"
+                    e_cls = "pos" if h["Dist_E200"] >= 0 else "neg"
+                    hp_cls = "pill-g" if h["Health"] == "HEALTHY" else ("pill-a" if h["Health"] == "WATCH" else "pill-r")
+                    trs.append(
+                        f'<tr>'
+                        f'<td><strong>{esc(h["Symbol"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(h["Industry"])}</div></td>'
+                        f'<td>NSE</td>'
+                        f'<td><span class="pill pill-g">BUY</span></td>'
+                        f'<td><span class="pill pill-n">CNC</span></td>'
+                        f'<td class="num"><strong>{h["Qty"]}</strong></td>'
+                        f'<td class="num">{inr(h["Entry"])}</td>'
+                        f'<td class="num">{inr(h["LTP"])}</td>'
+                        f'<td class="num {p_cls}">{h["PnL"]:+,.2f}</td>'
+                        f'<td class="num {p_cls}">{sgn_pct(h["PnL_Pct"])}</td>'
+                        f'<td class="num {e_cls}">{sgn_pct(h["Dist_E200"])}</td>'
+                        f'<td><span class="pill {hp_cls}">{esc(h["Health"])}</span></td>'
+                        f'<td class="num">{inr(h["Value"])}</td>'
+                        f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(h["Reason"])}</td>'
+                        f'</tr>'
+                    )
+                render_html(
+                    f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
+                    f'<th>Symbol</th><th>Exch</th><th>Side</th><th>Prod</th><th class="num">Net Qty</th>'
+                    f'<th class="num">Avg Price</th><th class="num">Last (LTP)</th><th class="num">Unrealized PnL</th>'
+                    f'<th class="num">Net %</th><th class="num">vs EMA200</th><th>Health</th><th class="num">Value</th><th>Selection Basis / Reason</th>'
+                    f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
+                )
 
-    with t6:
-        if SIGNAL_CSV.exists():
-            st.dataframe(pd.read_csv(SIGNAL_CSV), use_container_width=True, hide_index=True)
+        with t_ord:
+            if ob_df.empty:
+                render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">No orders logged yet.</div>')
+            else:
+                otrs = []
+                for _, o in ob_df.iloc[::-1].iterrows():
+                    sc = "pill-g" if str(o["Side"]) == "BUY" else "pill-r"
+                    otrs.append(
+                        f'<tr>'
+                        f'<td style="color:var(--aq-muted);">{esc(o["Order_ID"])}</td>'
+                        f'<td>{esc(o["Timestamp_IST"])}</td>'
+                        f'<td><span class="pill {sc}">{esc(o["Side"])}</span></td>'
+                        f'<td><strong>{esc(o["Symbol"])}</strong></td>'
+                        f'<td class="num">{int(o["Qty"])}</td>'
+                        f'<td class="num">{inr(float(o["Price_INR"]))}</td>'
+                        f'<td class="num">{inr(float(o["Gross_INR"]))}</td>'
+                        f'<td class="num">{inr(float(o["CNC_Charges_INR"]))}</td>'
+                        f'<td class="num"><strong>{inr(float(o["Net_INR"]))}</strong></td>'
+                        f'<td><span class="pill pill-g">{esc(o["Status"])}</span></td>'
+                        f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(o["Reason"])}</td>'
+                        f'</tr>'
+                    )
+                render_html(
+                    f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
+                    f'<th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th>'
+                    f'<th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">CNC Charges</th>'
+                    f'<th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th>'
+                    f'</tr></thead><tbody>{"".join(otrs)}</tbody></table></div>'
+                )
 
-    with t7:
-        if SECTOR_CSV.exists():
-            st.dataframe(pd.read_csv(SECTOR_CSV), use_container_width=True, hide_index=True)
+        with t_cls:
+            if hist_df.empty:
+                render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">No closed positions yet. Month-End square-offs appear here with Realized PnL &amp; Exit Reason.</div>')
+            else:
+                htrs = []
+                for _, t in hist_df.iterrows():
+                    rp = float(t["Realized_PnL_INR"])
+                    rn = float(t["Net_Ret_Pct"])
+                    rc = "pos" if rp >= 0 else "neg"
+                    htrs.append(
+                        f'<tr>'
+                        f'<td><strong>{esc(t["Symbol"])}</strong></td><td>{esc(t["Industry"])}</td>'
+                        f'<td>{esc(str(t["Entry_Date"])[:10])}</td><td>{esc(str(t["Exit_Date"])[:10])}</td>'
+                        f'<td class="num">{int(t["Qty"])}</td><td class="num">{inr(float(t["Entry_Price"]))}</td><td class="num">{inr(float(t["Exit_Price"]))}</td>'
+                        f'<td class="num">{inr(float(t["Total_Charges_INR"]))}</td>'
+                        f'<td class="num {rc}">{rp:+,.2f}</td><td class="num {rc}">{sgn_pct(rn)}</td>'
+                        f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(t.get("Exit_Reason", ""))}</td>'
+                        f'</tr>'
+                    )
+                render_html(
+                    f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
+                    f'<th>Symbol</th><th>Industry</th><th>Entry</th><th>Exit</th><th class="num">Qty</th>'
+                    f'<th class="num">Entry ₹</th><th class="num">Exit ₹</th><th class="num">Charges</th>'
+                    f'<th class="num">Realized PnL</th><th class="num">Net %</th><th>Exit Reason</th>'
+                    f'</tr></thead><tbody>{"".join(htrs)}</tbody></table></div>'
+                )
 
-    st.info(f"⏰ **End Checklist ({rebal_dt} 3:45 PM+ IST):** Month-End par local dashboard se Rebalance run karein aur `git push` karein.")
+        with t_fnd:
+            realized = float(hist_df["Realized_PnL_INR"].sum()) if not hist_df.empty and "Realized_PnL_INR" in hist_df.columns else 0.0
+            tot_pnl = realized + nav_pnl
+            render_html(
+                f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));">'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Starting Paper Capital</div><div class="aq-kpi-val">{inr(start_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">8 Slots × ₹25,000</div></div>'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Used Margin (CNC)</div><div class="aq-kpi-val">{inr(tot_stock)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">1.0x Delivery Equity</div></div>'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Available / Idle Cash</div><div class="aq-kpi-val pos">{inr(tot_idle)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Whole-share residue</div></div>'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">Total PnL (Unr + Real)</div><div class="aq-kpi-val {"pos" if tot_pnl>=0 else "neg"}">{tot_pnl:+,.2f}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Charges: {inr(tot_cost)}</div></div>'
+                f'</div>'
+            )
+
+        with t_cur:
+            svg = build_svg_curve(nav_df, theme)
+            render_html(
+                f'<div class="aq-card">'
+                f'<div class="aq-card-hd"><span>Portfolio vs NIFTY 50 Return Curve</span><span style="font-size:11.5px;color:var(--aq-muted);"><span style="color:var(--aq-green);">● Portfolio %</span> &nbsp; -- NIFTY 50 %</span></div>'
+                f'{svg}</div>'
+            )
+
+        with t_sec:
+            if sec_df.empty:
+                render_html('<div class="aq-card" style="color:var(--aq-muted);">No sector heatmap data.</div>')
+            else:
+                scards = []
+                for _, sr in sec_df.iterrows():
+                    is_lead = str(sr["Status"]) == "LEADING"
+                    rs20, rs60 = float(sr["RS20_Pct"]), float(sr["RS60_Pct"])
+                    scards.append(
+                        f'<div class="aq-sec-card {"lead" if is_lead else "lag"}">'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:12px;margin-bottom:6px;"><span>{esc(sr["Sector"])}</span><span class="pill {"pill-g" if is_lead else "pill-r"}">{esc(sr["Status"])}</span></div>'
+                        f'<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--aq-muted);"><span>RS 20D: <strong class="{"pos" if rs20>=0 else "neg"}">{sgn_pct(rs20)}</strong></span><span>RS 60D: <strong class="{"pos" if rs60>=0 else "neg"}">{sgn_pct(rs60)}</strong></span></div>'
+                        f'<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--aq-muted);margin-top:4px;"><span>{int(sr["Stocks"])} Stocks</span><span>{"Above EMA200" if bool(sr["Above_EMA200"]) else "Below EMA200"}</span></div>'
+                        f'</div>'
+                    )
+                render_html(f'<div class="aq-sec-grid">{"".join(scards)}</div>')
+
+        with t_rul:
+            render_html(
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">'
+                '<div class="aq-card"><div class="aq-card-hd"><span>1. Stock Selection Basis (Why We Buy)</span><span class="pill pill-g">ENTRY RULE</span></div>'
+                '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
+                '<li><strong style="color:var(--aq-text);">Smart Money Universe:</strong> Sirf <strong>NIFTY INDIA FPI 150</strong> (148 stocks) + &ge; 252 trading days listing age.</li>'
+                '<li><strong style="color:var(--aq-text);">Market Regime:</strong> <strong>NIFTY 50 &gt; EMA(200)</strong> hona zaroori hai, warna 100% Cash.</li>'
+                '<li><strong style="color:var(--aq-text);">Leading Sector Gate:</strong> NSE Industry apne <strong>Sector EMA(200)</strong> se upar ho aur 20D/60D NIFTY se tez ho.</li>'
+                '<li><strong style="color:var(--aq-text);">Ranking Score:</strong> <code>126D Return / 63D Volatility</code> (sirf Close &gt; EMA200 &amp; +126D Return).</li>'
+                '<li><strong style="color:var(--aq-text);">Diversification:</strong> Top-8 picks, Max 2/sector, ₹25,000 slot whole NSE shares.</li></ul></div>'
+                '<div class="aq-card"><div class="aq-card-hd"><span>2. Square-Off &amp; Friction Rules</span><span class="pill pill-a">EXIT RULE</span></div>'
+                '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
+                '<li><strong style="color:var(--aq-text);">Rebalance Timing:</strong> NSE Calendar Month-End (3:45 PM+ IST CAS close) &rarr; next Open execution.</li>'
+                '<li><strong style="color:var(--aq-text);">Hold Winners:</strong> Continuing Top-8 stocks hold rehte hain (zero extra brokerage churn).</li>'
+                '<li><strong style="color:var(--aq-text);">Square-Off:</strong> Top-8 ya Leading Sector se girne par <code>SELL</code>, ya NIFTY &le; EMA200 par 100% Cash.</li>'
+                '<li><strong style="color:var(--aq-text);">Costs &amp; Stress Proof:</strong> 28.2 bps NSE CNC + 20% STCG; 5Y post-tax <strong>+34.88% CAGR</strong>, MaxDD <strong>-14.70%</strong>, Sharpe <strong>1.70</strong>.</li></ul></div>'
+                '</div>'
+            )
 
 
 if __name__ == "__main__":
