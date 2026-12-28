@@ -214,23 +214,35 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     padding: 4px !important;
     backdrop-filter: blur(18px) !important;
   }}
-  div[data-testid="stRadio"] label {{
+  div[data-testid="stRadio"] label,
+  div[data-testid="stRadio"] label p,
+  div[data-testid="stRadio"] label span {{
     margin: 0 !important;
     padding: 5px 12px !important;
     border-radius: 999px !important;
     cursor: pointer !important;
     font-size: 12px !important;
     font-weight: 600 !important;
-    color: {t['muted']} !important;
+    color: {t['text']} !important;
+    opacity: 0.72 !important;
     transition: all 0.15s ease !important;
+  }}
+  div[data-testid="stRadio"] label p,
+  div[data-testid="stRadio"] label span {{
+    padding: 0 !important;
+    opacity: 1 !important;
+    color: inherit !important;
   }}
   div[data-testid="stRadio"] label:has(input:checked) {{
     background: {t['accent']} !important;
     color: #ffffff !important;
+    opacity: 1 !important;
     box-shadow: 0 3px 10px rgba(0, 113, 227, 0.28) !important;
   }}
-  div[data-testid="stRadio"] label:has(input:checked) p {{
+  div[data-testid="stRadio"] label:has(input:checked) p,
+  div[data-testid="stRadio"] label:has(input:checked) span {{
     color: #ffffff !important;
+    opacity: 1 !important;
   }}
   div[data-testid="stRadio"] label > div:first-child {{
     display: none !important;
@@ -687,16 +699,28 @@ def render_dashboard_body(theme_choice: str) -> None:
         )
 
     with col_main:
-        t_pos, t_ord, t_cls, t_fnd, t_sec, t_rul = st.tabs([
+        nav_options = [
             f"Positions ({len(holdings)})",
             f"Orders ({len(ob_df)})",
             f"Closed Position ({len(hist_df)})",
             "Funds",
             f"Sectors ({len(sec_df)})",
             "Strategy Rules",
-        ])
+        ]
+        if "aq_nav_idx" not in st.session_state:
+            st.session_state["aq_nav_idx"] = 0
+        sel_label = st.radio(
+            "Section",
+            nav_options,
+            index=st.session_state["aq_nav_idx"],
+            horizontal=True,
+            key="aq_nav_pill",
+            label_visibility="collapsed",
+        )
+        sel_idx = nav_options.index(sel_label)
+        st.session_state["aq_nav_idx"] = sel_idx
 
-        with t_pos:
+        if sel_idx == 0:
             if not holdings:
                 render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">There are no open positions in your paper trading account yet.</div>')
             else:
@@ -732,7 +756,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                     f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
                 )
 
-        with t_ord:
+        elif sel_idx == 1:
             if ob_df.empty:
                 render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">No orders logged yet.</div>')
             else:
@@ -762,7 +786,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                     f'</tr></thead><tbody>{"".join(otrs)}</tbody></table></div>'
                 )
 
-        with t_cls:
+        elif sel_idx == 2:
             if hist_df.empty:
                 render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">No closed positions yet. Month-End square-offs appear here with Realized PnL &amp; Exit Reason.</div>')
             else:
@@ -789,7 +813,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                     f'</tr></thead><tbody>{"".join(htrs)}</tbody></table></div>'
                 )
 
-        with t_fnd:
+        elif sel_idx == 3:
             realized = float(hist_df["Realized_PnL_INR"].sum()) if not hist_df.empty and "Realized_PnL_INR" in hist_df.columns else 0.0
             tot_pnl = realized + nav_pnl
             render_html(
@@ -801,7 +825,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                 f'</div>'
             )
 
-        with t_sec:
+        elif sel_idx == 4:
             if sec_df.empty:
                 render_html('<div class="aq-card" style="color:var(--aq-muted);">No sector heatmap data.</div>')
             else:
@@ -818,7 +842,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                     )
                 render_html(f'<div class="aq-sec-grid">{"".join(scards)}</div>')
 
-        with t_rul:
+        elif sel_idx == 5:
             render_html(
                 '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">'
                 '<div class="aq-card"><div class="aq-card-hd"><span>1. Stock Selection Basis (Why We Buy)</span><span class="pill pill-g">ENTRY RULE</span></div>'
