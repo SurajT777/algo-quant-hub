@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 .env
 backtests/.rebalance_lock.json
+backtests/.fyers_quota_state.json

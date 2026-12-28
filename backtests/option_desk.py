@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.fyers_connector import fetch_fyers_option_chain_safe
 from backtests.option_hedge_audit import (
     _round50,
     bs_price,
@@ -262,7 +263,24 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     step = 100.0 if ("BANK" in symbol or "SENSEX" in symbol) else (50.0 if is_index else max(5.0, round(spot * 0.01 / 5.0) * 5.0))
     wing = 6 * step  # 300pt on NIFTY, 600pt on BANKNIFTY/SENSEX
 
-    oi_info = fetch_live_oi_walls(symbol, is_index=is_index)
+    fyers_oi = fetch_fyers_option_chain_safe(symbol, strikecount=12)
+    strike_quotes = fyers_oi.get("strike_quotes", {}) if fyers_oi.get("ok") else {}
+    if fyers_oi.get("ok"):
+        oi_info = {
+            "source": f"FYERS Live Option Chain ({fyers_oi['verified_at']})",
+            "call_wall": fyers_oi["call_wall"],
+            "put_wall": fyers_oi["put_wall"],
+            "max_pain": fyers_oi["max_pain"],
+            "pcr": fyers_oi["pcr"],
+        }
+    else:
+        oi_info = fetch_live_oi_walls(symbol, is_index=is_index)
+
+    def _px(strike: float, kind: str, iv_mult: float) -> float:
+        q = strike_quotes.get((float(strike), kind))
+        if q and q.get("ltp", 0) > 0:
+            return float(q["ltp"])
+        return bs_price(spot, strike, t_yr, iv_dec * iv_mult, kind)
 
     legs = []
     if "Bull Put" in strategy_name:
@@ -271,8 +289,8 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             k_s = min(k_s, float(oi_info["put_wall"]))
         k_l = k_s - wing
         legs = [
-            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_s, "Prem": bs_price(spot, k_s, t_yr, iv_dec * 1.05, "PE"), "Role": "Income Seller"},
-            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_l, "Prem": bs_price(spot, k_l, t_yr, iv_dec * 1.12, "PE"), "Role": "Mandatory Tail Hedge"},
+            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_s, "Prem": _px(k_s, "PE", 1.05), "Role": "Income Seller"},
+            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_l, "Prem": _px(k_l, "PE", 1.12), "Role": "Mandatory Tail Hedge"},
         ]
     elif "Bear Call" in strategy_name:
         k_s = _round_strike(spot + 0.70 * exp_move, step)
@@ -280,8 +298,8 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             k_s = max(k_s, float(oi_info["call_wall"]))
         k_l = k_s + wing
         legs = [
-            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_s, "Prem": bs_price(spot, k_s, t_yr, iv_dec * 0.98, "CE"), "Role": "Income Seller"},
-            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_l, "Prem": bs_price(spot, k_l, t_yr, iv_dec * 1.04, "CE"), "Role": "Mandatory Tail Hedge"},
+            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_s, "Prem": _px(k_s, "CE", 0.98), "Role": "Income Seller"},
+            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_l, "Prem": _px(k_l, "CE", 1.04), "Role": "Mandatory Tail Hedge"},
         ]
     elif "Iron Condor" in strategy_name:
         k_sp = _round_strike(spot - 1.05 * exp_move, step)
@@ -291,10 +309,10 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         if oi_info["call_wall"] and oi_info["call_wall"] > spot:
             k_sc = max(k_sc, float(oi_info["call_wall"]))
         legs = [
-            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_sp, "Prem": bs_price(spot, k_sp, t_yr, iv_dec * 1.06, "PE"), "Role": "Put Credit Wall"},
-            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_sp - wing, "Prem": bs_price(spot, k_sp - wing, t_yr, iv_dec * 1.14, "PE"), "Role": "Mandatory Put Wing"},
-            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_sc, "Prem": bs_price(spot, k_sc, t_yr, iv_dec * 0.98, "CE"), "Role": "Call Credit Wall"},
-            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_sc + wing, "Prem": bs_price(spot, k_sc + wing, t_yr, iv_dec * 1.05, "CE"), "Role": "Mandatory Call Wing"},
+            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_sp, "Prem": _px(k_sp, "PE", 1.06), "Role": "Put Credit Wall"},
+            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_sp - wing, "Prem": _px(k_sp - wing, "PE", 1.14), "Role": "Mandatory Put Wing"},
+            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_sc, "Prem": _px(k_sc, "CE", 0.98), "Role": "Call Credit Wall"},
+            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_sc + wing, "Prem": _px(k_sc + wing, "CE", 1.05), "Role": "Mandatory Call Wing"},
         ]
 
     net_credit_pts = sum(lg["Prem"] if lg["Side"] == "SELL" else -lg["Prem"] for lg in legs)
@@ -336,6 +354,12 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             "vpvr_val": val,
         },
         "oi_walls": oi_info,
+        "verifier": {
+            "mode": fyers_oi.get("mode", "FALLBACK"),
+            "reason": fyers_oi.get("reason", "VPVR + VIX Proxy"),
+            "verified_at": fyers_oi.get("verified_at", ""),
+            "quota": fyers_oi.get("quota", {"used_today": 0, "daily_cap": 4500, "rpm_cap": 38}),
+        },
         "legs": legs,
         "net_credit_pts": round(net_credit_pts, 2),
         "net_credit_inr": net_credit_inr,

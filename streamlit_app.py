@@ -614,6 +614,10 @@ def _render_options_desk(pools: dict[str, float]) -> None:
     reg_pill = "pill-g" if "BULLISH" in op["regime"] else ("pill-r" if "BEARISH" in op["regime"] else "pill-a")
     settle_pill = "pill-g" if op["is_index"] else "pill-a"
     free_opt_margin = max(0.0, opt_cap - op["est_margin_inr"])
+    vf = op.get("verifier", {})
+    vf_ok = vf.get("mode") == "FYERS_LIVE"
+    vf_pill = "pill-g" if vf_ok else "pill-a"
+    vf_q = vf.get("quota", {})
 
     render_html(
         f'<div class="aq-ticker" style="margin-top:4px;">'
@@ -621,6 +625,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
         f'<span class="aq-chip">Live Lot: <strong>{op["lot_size"]}</strong> · <span class="pill {settle_pill}">{esc(op["settlement"])}</span></span>'
         f'<span class="aq-chip">Regime: <span class="pill {reg_pill}">{esc(op["regime"])}</span></span>'
         f'<span class="aq-chip">Strategy: <strong>{esc(op["strategy"])}</strong> · <span class="pill pill-g">0% NAKED BAN</span></span>'
+        f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span> · {esc(vf.get("reason", ""))} · FYERS Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)} (≤{vf_q.get("rpm_cap", 38)}/min)</span>'
         f'</div>'
         f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
         f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
