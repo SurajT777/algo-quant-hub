@@ -12,6 +12,7 @@ VWAP, ORB 09:15-09:30, 24-bin VPVR POC/VAH/VAL, 5-DTE Expected Move, plus
 optional live NSE Option Chain OI Walls with honest fallback).
 """
 
+from datetime import date
 import math
 from pathlib import Path
 import sys
@@ -26,6 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtests.fyers_connector import fetch_fyers_option_chain_safe
+from backtests.nse_calendar import assess_option_event_risk, ist_today
 from backtests.option_hedge_audit import (
     _round50,
     bs_price,
@@ -41,7 +43,7 @@ FALLBACK_INDEX_LOTS = {
     "FINNIFTY": 60,
     "MIDCPNIFTY": 120,
     "NIFTYNXT50": 25,
-    "SENSEX (BSE)": 20,  # 20 for Dec-2026; 25 from Jan-2027 onwards
+    "SENSEX (BSE)": 25 if ist_today() >= date(2027, 1, 1) else 20,
 }
 
 INDEX_YF_MAP = {
@@ -239,8 +241,15 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     except Exception:
         pass
 
-    # Regime classification matching our 6Y audited system
-    if vix_now >= 22.0:
+    # Event & NSE Holiday Guard (Budget, RBI MPC, US Fed FOMC, NSE closures)
+    ev_risk = assess_option_event_risk(start_d=ist_today(), cal_dte=dte)
+    trading_dte = ev_risk["trading_dte"]
+
+    # Regime classification matching our 6Y audited system + Event Spike Guard
+    if ev_risk["level"] == "HIGH_BLOCK":
+        regime = "EVENT BLOCKED (STAY FLAT)"
+        strategy_name = "NO TRADE — Major Event Guard (Stay Flat)"
+    elif vix_now >= 22.0:
         regime = "HIGH-VIX PANIC (CASH)"
         strategy_name = "NO TRADE — Stay Flat (VIX >= 22)"
     elif spot > emas[50] and spot > emas[200] and st_bull and adx_now >= 18.0:
@@ -253,12 +262,13 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         regime = "SIDEWAYS CONSOLIDATION"
         strategy_name = "Iron Condor (100% Hedged)"
 
-    # Expected Move & Strikes
-    t_yr = max(1, dte) / 252.0
+    # Expected Move & Strikes using true holiday-adjusted TRADING DTE
+    t_yr = max(1, trading_dte) / 252.0
     iv_dec = min(0.55, max(0.095, (vix_now / 100.0) * 1.08))
     exp_move = spot * (vix_now / 100.0) * math.sqrt(t_yr)
     exp_hi = round(spot + exp_move, 1)
     exp_lo = round(spot - exp_move, 1)
+    event_cushion = 0.25 if ev_risk["level"] == "ELEVATED_CAUTION" else 0.0
 
     step = 100.0 if ("BANK" in symbol or "SENSEX" in symbol) else (50.0 if is_index else max(5.0, round(spot * 0.01 / 5.0) * 5.0))
     wing = 6 * step  # 300pt on NIFTY, 600pt on BANKNIFTY/SENSEX
@@ -284,7 +294,7 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
 
     legs = []
     if "Bull Put" in strategy_name:
-        k_s = _round_strike(spot - 0.70 * exp_move, step)
+        k_s = _round_strike(spot - (0.70 + event_cushion) * exp_move, step)
         if oi_info["put_wall"] and oi_info["put_wall"] < spot:
             k_s = min(k_s, float(oi_info["put_wall"]))
         k_l = k_s - wing
@@ -293,7 +303,7 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_l, "Prem": _px(k_l, "PE", 1.12), "Role": "Mandatory Tail Hedge"},
         ]
     elif "Bear Call" in strategy_name:
-        k_s = _round_strike(spot + 0.70 * exp_move, step)
+        k_s = _round_strike(spot + (0.70 + event_cushion) * exp_move, step)
         if oi_info["call_wall"] and oi_info["call_wall"] > spot:
             k_s = max(k_s, float(oi_info["call_wall"]))
         k_l = k_s + wing
@@ -302,8 +312,8 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_l, "Prem": _px(k_l, "CE", 1.04), "Role": "Mandatory Tail Hedge"},
         ]
     elif "Iron Condor" in strategy_name:
-        k_sp = _round_strike(spot - 1.05 * exp_move, step)
-        k_sc = _round_strike(spot + 1.05 * exp_move, step)
+        k_sp = _round_strike(spot - (1.05 + event_cushion) * exp_move, step)
+        k_sc = _round_strike(spot + (1.05 + event_cushion) * exp_move, step)
         if oi_info["put_wall"] and oi_info["put_wall"] < spot:
             k_sp = min(k_sp, float(oi_info["put_wall"]))
         if oi_info["call_wall"] and oi_info["call_wall"] > spot:
@@ -352,14 +362,20 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     }
     est_margin_inr = round(max(max_loss_inr * 2.2, (wing * lot_size) * 2.1), 2) if legs else 0.0
 
-    if vix_now >= 22.0:
+    if ev_risk["level"] == "HIGH_BLOCK":
+        ev_names = ", ".join(e["name"] for e in ev_risk["events_in_window"])
+        why_reason = f"Macro Event Guard BLOCKED: {ev_names} window ke andar aa raha hai -> Short credit paused (Stay Flat)."
+    elif vix_now >= 22.0:
         why_reason = f"VIX {vix_now:.2f} >= 22 (High Panic) -> Option selling blocked for safety."
     elif "BULLISH" in regime:
-        why_reason = f"Spot {spot:,.1f} > EMA50 ({emas[50]:,.1f}) & EMA200 ({emas[200]:,.1f}), SuperTrend UP, ADX {adx_now} >= 18 -> Bull Put Spread short strike placed below 0.7σ Expected Move ({exp_lo:,.0f}) + {int(wing)}pt OTM Put hedge."
+        why_reason = f"Spot {spot:,.1f} > EMA50 ({emas[50]:,.1f}) & EMA200 ({emas[200]:,.1f}), SuperTrend UP, ADX {adx_now} >= 18 -> Bull Put Spread short strike placed below {0.70 + event_cushion:.2f}σ Expected Move ({exp_lo:,.0f}) + {int(wing)}pt OTM Put hedge."
     elif "BEARISH" in regime:
-        why_reason = f"Spot {spot:,.1f} < EMA50 ({emas[50]:,.1f}), SuperTrend DOWN, ADX {adx_now} >= 18 -> Bear Call Spread short strike placed above 0.7σ Expected Move ({exp_hi:,.0f}) + {int(wing)}pt OTM Call hedge."
+        why_reason = f"Spot {spot:,.1f} < EMA50 ({emas[50]:,.1f}), SuperTrend DOWN, ADX {adx_now} >= 18 -> Bear Call Spread short strike placed above {0.70 + event_cushion:.2f}σ Expected Move ({exp_hi:,.0f}) + {int(wing)}pt OTM Call hedge."
     else:
-        why_reason = f"EMA50 ({emas[50]:,.1f}) vs SuperTrend ({'UP' if st_bull else 'DOWN'}) / ADX ({adx_now}) mixed -> Range-bound Sideways Consolidation -> Iron Condor outside ±1.05σ Expected Move ({exp_lo:,.0f}–{exp_hi:,.0f}) + {int(wing)}pt OTM wings on both sides."
+        why_reason = f"EMA50 ({emas[50]:,.1f}) vs SuperTrend ({'UP' if st_bull else 'DOWN'}) / ADX ({adx_now}) mixed -> Range-bound Sideways Consolidation -> Iron Condor outside ±{1.05 + event_cushion:.2f}σ Expected Move ({exp_lo:,.0f}–{exp_hi:,.0f}) + {int(wing)}pt OTM wings on both sides."
+    if ev_risk["level"] == "ELEVATED_CAUTION":
+        ev_names = ", ".join(e["name"] for e in ev_risk["events_in_window"])
+        why_reason += f" [EVENT CAUTION: {ev_names} — strikes widened +0.25σ & 50% size limit]"
 
     for lg in legs:
         lg["Prem"] = round(lg["Prem"], 2)
@@ -378,6 +394,8 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         "regime": regime,
         "strategy": strategy_name,
         "dte": dte,
+        "trading_dte": trading_dte,
+        "event_risk": ev_risk,
         "exp_move_pts": round(exp_move, 1),
         "exp_low": exp_lo,
         "exp_high": exp_hi,

@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtests.multi_index_brutal_audit import INDEX_URLS, ensure_total_market_parquet, fetch_index_meta
+from backtests.nse_calendar import ist_now, ist_today, next_month_rebalance_info
 from backtests.sector_calendar_rotation_audit import compute_sector_indices, save_sector_gated_signal_sheet
 from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
@@ -270,18 +271,7 @@ def fetch_latest_closes(symbols: list[str]) -> dict[str, tuple[str, float, float
 
 
 def _next_month_end_info(as_of_str: str) -> dict:
-    cur = datetime.strptime(as_of_str, "%Y-%m-%d").date()
-    nxt_first = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
-    month_end = nxt_first - timedelta(days=1)
-    while month_end.weekday() >= 5:  # Sat/Sun -> Friday
-        month_end -= timedelta(days=1)
-    if cur >= month_end:
-        nxt2 = (nxt_first.replace(day=28) + timedelta(days=4)).replace(day=1)
-        month_end = nxt2 - timedelta(days=1)
-        while month_end.weekday() >= 5:
-            month_end -= timedelta(days=1)
-    days_left = max(0, (month_end - date.today()).days)
-    return {"date": month_end.strftime("%Y-%m-%d"), "days_left": days_left}
+    return next_month_rebalance_info(as_of_str)
 
 
 def _update_nav_history(as_of: str, nav_inr: float, port_ret_pct: float, nifty_now: float, nifty_ret_pct: float, alpha_pct: float) -> list[dict]:
@@ -438,7 +428,7 @@ def rebalance_portfolio() -> dict:
     kept_rows = []
     closed_logs = []
     new_orders = []
-    exec_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S IST") if rebal_dt == date.today().strftime("%Y-%m-%d") else f"{rebal_dt} 15:45:00 IST"
+    exec_ts = ist_now().strftime("%Y-%m-%d %H:%M:%S IST") if rebal_dt == ist_today().strftime("%Y-%m-%d") else f"{rebal_dt} 15:45:00 IST"
 
     for _, r in open_old.iterrows():
         sym = r["Symbol"]

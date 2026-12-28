@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.nse_calendar import next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
     POPULAR_STOCK_OPTIONS,
@@ -509,19 +510,8 @@ def cached_opt_plan(sym: str, dte_val: int) -> dict:
     return build_hedged_option_plan(sym, dte=dte_val)
 
 
-def next_month_end_info(as_of_str: str) -> tuple[str, int]:
-    cur = datetime.strptime(as_of_str, "%Y-%m-%d").date()
-    nxt = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
-    me = nxt - timedelta(days=1)
-    while me.weekday() >= 5:
-        me -= timedelta(days=1)
-    if cur >= me:
-        nxt2 = (nxt.replace(day=28) + timedelta(days=4)).replace(day=1)
-        me = nxt2 - timedelta(days=1)
-        while me.weekday() >= 5:
-            me -= timedelta(days=1)
-    days_left = max(0, (me - date.today()).days)
-    return me.strftime("%Y-%m-%d"), days_left
+def next_month_end_info(as_of_str: str) -> dict:
+    return next_month_rebalance_info(as_of_str)
 
 
 def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
@@ -632,6 +622,12 @@ def _render_options_desk(pools: dict[str, float]) -> None:
     vf_ok = vf.get("mode") == "FYERS_LIVE"
     vf_pill = "pill-g" if vf_ok else "pill-a"
     vf_q = vf.get("quota", {})
+    ev = op.get("event_risk", {})
+    ev_lvl = ev.get("level", "CLEAR")
+    ev_pill = "pill-r" if ev_lvl == "HIGH_BLOCK" else ("pill-a" if ev_lvl in ("ELEVATED_CAUTION", "HOLIDAY_BRIDGE") else "pill-g")
+    tdte = op.get("trading_dte", op["dte"])
+    nxt_ev = ev.get("next_macro_event")
+    nxt_ev_txt = f'{nxt_ev["name"]} ({nxt_ev["date"]}, {nxt_ev["days_away"]}d)' if nxt_ev else "None queued"
 
     render_html(
         f'<div class="aq-ticker" style="margin-top:2px;">'
@@ -639,23 +635,28 @@ def _render_options_desk(pools: dict[str, float]) -> None:
         f'<span class="aq-chip">Live Lot: <strong>{op["lot_size"]}</strong> · <span class="pill {settle_pill}">{esc(op["settlement"])}</span></span>'
         f'<span class="aq-chip">Regime: <span class="pill {reg_pill}">{esc(op["regime"])}</span></span>'
         f'<span class="aq-chip">Setup: <strong>{esc(op["strategy"])}</strong> · <span class="pill pill-g">0% NAKED</span></span>'
+        f'<span class="aq-chip">Event Guard: <span class="pill {ev_pill}">{esc(ev_lvl)}</span> · Trading DTE <strong>{tdte}d</strong> ({op["dte"]}d Cal)</span>'
         f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span> · Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)}</span>'
         f'</div>'
     )
+
+    if ev_lvl != "CLEAR":
+        render_html(f'<div class="aq-alert"><span>🛡️ <strong>Event &amp; NSE Holiday Guard:</strong> {esc(ev.get("action", ""))} · Next Macro: {esc(nxt_ev_txt)}</span><span class="pill {ev_pill}">{esc(ev_lvl)}</span></div>')
 
     if opt_sub.startswith("Trade Setup"):
         render_html(
             f'<div class="aq-card" style="margin-bottom:8px;border-left:3px solid var(--aq-accent);">'
             f'<div class="aq-card-hd"><span>📋 SUGGESTED WEEKLY TRADE SETUP (SIGNAL ONLY — NOT AN OPEN POSITION)</span><span class="pill pill-n">OPEN POSITIONS: {open_opt_cnt}</span></div>'
             f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
-            f'<strong style="color:var(--aq-text);">Kyu Yeh Strikes Chune?</strong> {esc(op["why_reason"])}'
+            f'<strong style="color:var(--aq-text);">Kyu Yeh Strikes Chune?</strong> {esc(op["why_reason"])}<br>'
+            f'<span style="font-size:11.5px;">Next Macro Watch: <strong style="color:var(--aq-text);">{esc(nxt_ev_txt)}</strong></span>'
             f'</div></div>'
             f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Net Credit ({op["dte"]}D)</div><div class="aq-kpi-val pos">{inr(op["net_credit_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Net Credit ({op["dte"]}D / {tdte}T)</div><div class="aq-kpi-val pos">{inr(op["net_credit_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hard Max Loss Cap</div><div class="aq-kpi-val neg">{inr(op["max_loss_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">SL 1.6x Trigger: {inr(op["sl_trigger_inr"])}</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Margin &amp; Entry Fees</div><div class="aq-kpi-val">{inr(op["est_margin_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Entry Costs: {inr(op["entry_costs_inr"])}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{op["dte"]}D Expected Move (1σ)</div><div class="aq-kpi-val">±{op["exp_move_pts"]:.0f} pts</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["exp_low"]:,.0f} – {op["exp_high"]:,.0f}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{tdte}T Expected Move (1σ)</div><div class="aq-kpi-val">±{op["exp_move_pts"]:.0f} pts</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["exp_low"]:,.0f} – {op["exp_high"]:,.0f}</div></div>'
             f'</div>'
         )
 
@@ -671,7 +672,8 @@ def _render_options_desk(pools: dict[str, float]) -> None:
                 f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
             )
         else:
-            render_html('<div class="aq-alert"><span>🛑 <strong>High VIX Chaos Gate Active (VIX >= 22):</strong> Option selling paused — Stay Flat.</span></div>')
+            gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event Guard Blocked ({ev.get('action', 'Major Macro Event')})"
+            render_html(f'<div class="aq-alert"><span><strong>{esc(gate_msg)}:</strong> Option selling paused — Stay Flat.</span></div>')
 
         ema_chips = " ".join(
             f'<span class="aq-chip">EMA{p}: <strong class="{"pos" if op["spot"]>v else "neg"}">{v:,.2f}</strong></span>'
@@ -750,7 +752,11 @@ def render_dashboard_body(theme_choice: str) -> None:
     as_of, nifty_now, _, nifty_e200, nifty_day_pct = prices["^NSEI"]
     _, brent_now, _, _, _ = prices["BZ=F"]
     _, vix_now, _, _, _ = prices["^INDIAVIX"]
-    rebal_dt, days_left = next_month_end_info(as_of)
+    rebal_info = next_month_end_info(as_of)
+    rebal_dt = rebal_info["date"]
+    days_left = rebal_info["days_left"]
+    sessions_left = rebal_info["sessions_left"]
+    month_sessions = rebal_info["month_sessions"]
 
     last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
     nifty_entry = float(meta.get("nifty_entry", 25280.40))
@@ -828,7 +834,7 @@ def render_dashboard_body(theme_choice: str) -> None:
     vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
     day_nav_pct = (tot_day_pnl / max(1.0, nav - tot_day_pnl)) * 100.0
 
-    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{days_left}d left</span></span>'
+    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{sessions_left}T / {days_left}d left ({month_sessions} sess)</span></span>'
     render_html(
         f'<div class="aq-ticker">'
         f'<span class="aq-chip">FEED: <strong>{esc(feed_note)}</strong> · <span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span></span>'
@@ -1024,7 +1030,13 @@ def render_dashboard_body(theme_choice: str) -> None:
                 f'</div></div>'
             )
 
-        st.session_state["aq_pools"] = {"stocks_cash_inr": float(new_stk), "options_hedged_inr": float(new_opt)}
+        updated_pools = {"stocks_cash_inr": float(new_stk), "options_hedged_inr": float(new_opt)}
+        if updated_pools != pools:
+            st.session_state["aq_pools"] = updated_pools
+            try:
+                FUNDS_JSON.write_text(json.dumps({**updated_pools, "notes": "Strict capital isolation: Stocks Cash FPI 150 and Hedged Options pools & ledgers never mix."}, indent=2), encoding="utf-8")
+            except Exception:
+                pass
 
 
 def main() -> None:

@@ -1,0 +1,115 @@
+{
+  "source": "NSE Official Circulars (2026 API FO + 2027 Ref 173/2026) & Fed/RBI/Budget Schedules",
+  "last_synced_ist": "2026-12-29",
+  "holidays": {
+    "2026-01-15": "Municipal Corporation Election - Maharashtra",
+    "2026-01-26": "Republic Day",
+    "2026-02-15": "Mahashivratri",
+    "2026-03-03": "Holi",
+    "2026-03-21": "Id-Ul-Fitr (Ramadan Eid)",
+    "2026-03-26": "Shri Ram Navami",
+    "2026-03-31": "Shri Mahavir Jayanti",
+    "2026-04-03": "Good Friday",
+    "2026-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2026-05-01": "Maharashtra Day",
+    "2026-05-28": "Bakri Id",
+    "2026-06-26": "Muharram",
+    "2026-08-15": "Independence Day",
+    "2026-09-14": "Ganesh Chaturthi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra",
+    "2026-11-08": "Diwali Laxmi Pujan*",
+    "2026-11-10": "Diwali-Balipratipada",
+    "2026-11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
+    "2026-12-25": "Christmas",
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-10-29": "Diwali Laxmi Pujan (Muhurat Session Only)"
+  },
+  "macro_events": [
+    {
+      "date": "2027-01-27",
+      "name": "US Fed FOMC Rate Decision",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Announced ~11:30 PM IST (impacts Jan 28 NSE open)"
+    },
+    {
+      "date": "2027-02-01",
+      "name": "India Union Budget 2027-28",
+      "impact": "HIGH_BLOCK",
+      "india_open_impact_next_day": false,
+      "note": "Major fiscal/tax announcement; stay flat on short options"
+    },
+    {
+      "date": "2027-02-05",
+      "name": "RBI MPC Rate Decision (Feb 3-5)",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": false,
+      "note": "Repo rate & stance at 10:00 AM IST; widen strikes / cut size 50%"
+    },
+    {
+      "date": "2027-03-17",
+      "name": "US Fed FOMC + Dot Plot (SEP)",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Summary of Economic Projections overnight gap risk"
+    },
+    {
+      "date": "2027-04-28",
+      "name": "US Fed FOMC Rate Decision",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Overnight global gap risk"
+    },
+    {
+      "date": "2027-06-09",
+      "name": "US Fed FOMC + Dot Plot (SEP)",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Quarterly projections overnight gap risk"
+    },
+    {
+      "date": "2027-07-28",
+      "name": "US Fed FOMC Rate Decision",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Overnight global gap risk"
+    },
+    {
+      "date": "2027-09-15",
+      "name": "US Fed FOMC + Dot Plot (SEP)",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Quarterly projections overnight gap risk"
+    },
+    {
+      "date": "2027-10-27",
+      "name": "US Fed FOMC Strategy Meeting",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Fed policy release risk"
+    },
+    {
+      "date": "2027-10-29",
+      "name": "Diwali Muhurat Trading Window",
+      "impact": "HIGH_BLOCK",
+      "india_open_impact_next_day": false,
+      "note": "Special thin-liquidity 1-hr session"
+    },
+    {
+      "date": "2027-12-08",
+      "name": "US Fed FOMC + Dot Plot (SEP)",
+      "impact": "ELEVATED",
+      "india_open_impact_next_day": true,
+      "note": "Year-end Fed projections"
+    }
+  ]
+}
