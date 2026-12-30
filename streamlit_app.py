@@ -912,7 +912,7 @@ def render_dashboard_body(theme_choice: str) -> None:
     vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
     day_nav_pct = (tot_day_pnl / max(1.0, nav - tot_day_pnl)) * 100.0
 
-    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:45–4:00 PM IST (Post-CAS)</strong> <span class="pill pill-a">{sessions_left}T / {days_left}d left ({month_sessions} sess)</span></span>'
+    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:25–3:29 PM IST (Live Close)</strong> <span class="pill pill-a">{sessions_left}T / {days_left}d left ({month_sessions} sess)</span></span>'
     render_html(
         f'<div class="aq-ticker">'
         f'<span class="aq-chip">FEED: <strong>{esc(feed_note)}</strong> · <span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span></span>'
@@ -926,9 +926,9 @@ def render_dashboard_body(theme_choice: str) -> None:
 
     if (not in_options_only) and days_left <= 5:
         msg = (
-            f"STOCKS (CASH) REBALANCE DUE TODAY ({rebal_dt} 3:45–4:00 PM IST Post-CAS Close) — Cloud Guardian auto-run karega ya Portfolio -> Stocks mein PIN se run karein."
+            f"STOCKS (CASH) REBALANCE DUE TODAY ({rebal_dt} 3:25–3:29 PM IST Live Market Close) — Exact 3:26 PM par Portfolio -> Stocks mein PIN se run karein (ya Cloud Guardian 15:25+ IST par auto chalega)."
             if days_left == 0
-            else f"Stocks (Cash) Month-End Rebalance Alert ({days_left} days / {sessions_left}T left) — {rebal_dt} 3:45–4:00 PM IST Post-CAS Close (FPI 150 only)."
+            else f"Stocks (Cash) Month-End Rebalance Alert ({days_left} days / {sessions_left}T left) — {rebal_dt} 3:25–3:29 PM IST Live Market Close (FPI 150 only)."
         )
         render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">STOCKS CASH ONLY</span></div>')
 
@@ -1010,9 +1010,9 @@ def render_dashboard_body(theme_choice: str) -> None:
                 _render_positions_table(holdings)
                 with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=False):
                     st.caption(
-                        "NSE Timing Logic: 3:30 PM normal equity market close -> 3:30–3:40 PM CAS (Closing Auction Session) "
-                        "-> 3:40–3:45 PM official CAS Closing Price match -> 3:50–4:00 PM Post-Close session. "
-                        "Auto Cloud Guardian month-end par 3:45+ PM IST ke baad khud chalega, ya aap niche PIN dalkar manually run kar sakte hain."
+                        "Client-Audit Live Timing: Normal NSE market closes at 3:30 PM -> Orders execute inside LIVE market hours "
+                        "(3:25–3:29 PM IST, before closing bell) with exact live Angel IST fill timestamps (no post-market hindsight!). "
+                        "Cloud Guardian auto-runs 15:25+ IST (free GitHub cron may queue 15–45m, ya aap PIN dalkar exact 3:26 PM par yahan se execute kar sakte hain)."
                     )
                     rc1, rc2, rc3, rc4 = st.columns([1.2, 1.2, 1.2, 1.2], gap="small")
                     with rc1:

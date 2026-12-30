@@ -1,13 +1,14 @@
 """24/7 Cloud Guardian — Laptop-Free SL Watcher, Holiday Sync & NAV Updater.
 
 Designed to run on GitHub Actions every 30 minutes during NSE market hours
-(`09:15–15:45 IST`, Mon–Fri) so even when the user's laptop is OFF:
+(`09:15–15:30 IST` live NSE hours + post-close NAV verification) so even when the laptop is OFF:
 1. Syncs latest NSE `holiday-master` closures into `backtests/nse_holidays.json`.
 2. Re-prices every OPEN hedged option spread in `backtests/option_paper_ledger.csv`
    and auto-closes any trade hitting `SL 1.6x` or `Expiry_Date`.
 3. Updates daily Cash Stocks NAV (`backtests/nav_history.csv`) against live market.
-4. Optionally runs Month-End FPI 150 rebalance (`--rebalance-on-due` flag) when
-   today is the true NSE Month-End trading day and time >= 15:30 IST.
+4. Sends a 1-time Pre-Close Telegram Basket alert (14:45–15:24 IST) on Month-End day
+   and auto-executes Month-End FPI 150 rebalance (`--rebalance-on-due`) from `15:25+ IST`
+   (live market close window before 15:30 closing bell!).
 """
 
 from pathlib import Path
@@ -20,7 +21,7 @@ if str(ROOT) not in sys.path:
 from backtests.angel_connector import is_telegram_configured, send_telegram_alert
 from backtests.nse_calendar import ist_now, ist_today, next_month_rebalance_info, sync_nse_holidays_from_live
 from backtests.option_desk import evaluate_open_option_positions
-from backtests.paper_tracker import get_mtm_snapshot, rebalance_portfolio
+from backtests.paper_tracker import _load_meta, _save_meta, get_mtm_snapshot, preview_rebalance, rebalance_portfolio
 
 
 def main() -> None:
@@ -49,16 +50,30 @@ def main() -> None:
 
     if "--rebalance-on-due" in sys.argv:
         reb_dt = snap["next_rebalance"]["date"]
-        # Execute after 15:45 IST (once NSE 3:30-3:45 CAS Closing Price settles)
-        if today_str == reb_dt and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 45)):
-            meta_last = snap.get("last_rebalance_date", "")
+        meta = _load_meta()
+        meta_last = str(meta.get("last_rebalance_date", ""))
+
+        # Pre-close Telegram heads-up on Month-End day (14:40–15:24 IST)
+        if today_str == reb_dt and meta_last != today_str and (14, 40) <= (now_ist.hour, now_ist.minute) < (15, 25):
+            if str(meta.get("pre_alert_date", "")) != today_str and is_telegram_configured():
+                pv = preview_rebalance()
+                b_txt = "\n".join(f"• {b['Side']} {b['Symbol']} x{b['Est_Qty']} @ ₹{b['Est_Px']:,.2f}" for b in pv.get("basket", [])) or "• Zero churn today"
+                send_telegram_alert(
+                    f"⏰ 3:25 PM Live Rebalance Basket Ready ({today_str} | {pv['regime']})\n"
+                    f"Window: 3:25–3:29 PM IST (Pre-3:30 Market Close)\n{b_txt}"
+                )
+                meta["pre_alert_date"] = today_str
+                _save_meta(meta)
+
+        # Execute during live close window & onward (>= 15:25 IST)
+        if today_str == reb_dt and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 25)):
             if meta_last != today_str:
                 res_reb = rebalance_portfolio(sync_github=False, require_date=today_str)
                 if res_reb.get("skipped"):
                     print("4. Month-End Rebalance skipped:", res_reb.get("reason", res_reb["rebalance_date"]))
                 else:
                     msg = (
-                        f"🔄 Algo Quant FPI 150 Rebalanced ({res_reb['rebalance_date']} | {res_reb['regime']})\n"
+                        f"🔄 Algo Quant FPI 150 Rebalanced LIVE ({res_reb['rebalance_date']} | {res_reb['regime']})\n"
                         f"Keep: {', '.join(res_reb['kept']) or 'None'}\n"
                         f"SELL: {', '.join(res_reb['sold']) or 'None'}\n"
                         f"BUY: {', '.join(res_reb['bought']) or 'None'}\n"
@@ -70,7 +85,7 @@ def main() -> None:
             else:
                 print("4. Month-End Rebalance already executed today.")
         else:
-            print(f"4. Month-End Rebalance waiting for {reb_dt} >= 15:45 IST (Post-CAS Close).")
+            print(f"4. Month-End Rebalance waiting for {reb_dt} >= 15:25 IST (Live Market Close Window).")
 
 
 if __name__ == "__main__":

@@ -256,7 +256,7 @@ def _ensure_order_book_seeded(open_df: pd.DataFrame, sig_df: pd.DataFrame) -> pd
         sc = score_map.get(sym)
         sc_txt = f"Score {float(sc):.2f} | " if sc is not None else ""
         seed_orders.append({
-            "Timestamp_IST": f"{str(r['Entry_Date'])[:10]} 15:45:00 IST",
+            "Timestamp_IST": f"{str(r['Entry_Date'])[:10]} 15:26:00 IST",
             "Side": "BUY",
             "Symbol": sym,
             "Industry": ind,
@@ -292,7 +292,7 @@ def init_ledger_if_missing(reinit: bool = False) -> pd.DataFrame:
         rows.append(row)
         gross = round(row["Qty"] * row["Entry_Price"], 2)
         orders.append({
-            "Timestamp_IST": f"{info['as_of']} 15:45:00 IST",
+            "Timestamp_IST": f"{info['as_of']} 15:26:00 IST",
             "Side": "BUY",
             "Symbol": row["Symbol"],
             "Industry": ind,
@@ -595,7 +595,7 @@ def rebalance_portfolio(sync_github: bool = False, force: bool = False, require_
     kept_rows = []
     closed_logs = []
     new_orders = []
-    exec_ts = ist_now().strftime("%Y-%m-%d %H:%M:%S IST") if rebal_dt == ist_today().strftime("%Y-%m-%d") else f"{rebal_dt} 15:45:00 IST"
+    exec_ts = ist_now().strftime("%Y-%m-%d %H:%M:%S IST") if rebal_dt == ist_today().strftime("%Y-%m-%d") else f"{rebal_dt} 15:26:00 IST"
 
     for _, r in open_old.iterrows():
         sym = r["Symbol"]
