@@ -24,8 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.cloud_state import save_repo_files_batch
 from backtests.multi_index_brutal_audit import INDEX_URLS, ensure_total_market_parquet, fetch_index_meta
-from backtests.nse_calendar import ist_now, ist_today, next_month_rebalance_info
+from backtests.nse_calendar import ist_now, ist_today, is_nse_trading_day, next_month_rebalance_info
 from backtests.sector_calendar_rotation_audit import compute_sector_indices, save_sector_gated_signal_sheet
 from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
@@ -58,7 +59,46 @@ def _save_meta(meta: dict) -> None:
     META_JSON.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
-def refresh_fpi150_live_signals(use_live_yf: bool = False) -> tuple[pd.DataFrame, dict]:
+def _append_today_intraday_row(raw_df: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
+    """Append today's IST close from 5m candles ONLY where official 1d close is missing/NaN."""
+    now_ist = ist_now()
+    today_d = now_ist.date()
+    if not is_nse_trading_day(today_d) or (now_ist.hour, now_ist.minute) < (15, 25):
+        return raw_df
+    today_ts = pd.Timestamp(today_d)
+    nse_tickers = [t for t in tickers if t.endswith(".NS") or t in ("^NSEI", "^INDIAVIX")]
+    if not nse_tickers:
+        return raw_df
+    if today_ts in raw_df.index:
+        missing = [c for c in nse_tickers if c in raw_df.columns and pd.isna(raw_df.loc[today_ts, c])]
+        if not missing:
+            return raw_df
+    else:
+        missing = [c for c in nse_tickers if c in raw_df.columns]
+    if not missing:
+        return raw_df
+    try:
+        m5 = yf.download(missing, period="2d", interval="5m", progress=False, auto_adjust=True, threads=True)["Close"]
+        if isinstance(m5, pd.Series):
+            m5 = m5.to_frame(name=missing[0])
+        if m5.empty:
+            return raw_df
+        m5.index = pd.to_datetime(m5.index)
+        if m5.index.tz is not None:
+            m5.index = m5.index.tz_convert("Asia/Kolkata").tz_localize(None)
+        today_rows = m5[m5.index.date == today_d]
+        if today_rows.empty:
+            return raw_df
+        out = raw_df.copy()
+        for col in missing:
+            if col in today_rows.columns and not today_rows[col].dropna().empty:
+                out.loc[today_ts, col] = float(today_rows[col].dropna().iloc[-1])
+        return out.sort_index()
+    except Exception:
+        return raw_df
+
+
+def refresh_fpi150_live_signals(use_live_yf: bool = False, write_csv: bool = True) -> tuple[pd.DataFrame, dict]:
     """Compute Leading-Sector + Max-2/Sector Top-8 signals on NIFTY INDIA FPI 150."""
     fpi_syms, ind_map = fetch_index_meta(INDEX_URLS["NIFTY INDIA FPI 150"])
 
@@ -66,6 +106,7 @@ def refresh_fpi150_live_signals(use_live_yf: bool = False) -> tuple[pd.DataFrame
         tickers = sorted({f"{s}.NS" for s in fpi_syms}) + ["^NSEI"]
         raw = yf.download(tickers, period="18mo", interval="1d", progress=False, auto_adjust=True, threads=True)["Close"]
         raw.index = pd.to_datetime(raw.index).tz_localize(None)
+        raw = _append_today_intraday_row(raw, tickers)
         nifty_c = raw["^NSEI"].dropna()
         stock_cols = [c for c in raw.columns if c != "^NSEI"]
         close_mat = raw[stock_cols].rename(columns=lambda c: c.replace(".NS", "")).ffill(limit=3)
@@ -110,9 +151,13 @@ def refresh_fpi150_live_signals(use_live_yf: bool = False) -> tuple[pd.DataFrame
             "RS60_Pct": round(rs60, 2),
             "Status": "LEADING" if is_lead else "LAGGING",
         })
-    pd.DataFrame(sec_rows).sort_values(["Status", "RS60_Pct"], ascending=[False, False]).to_csv(SECTOR_CSV, index=False)
+    prev_sig_text = SIGNAL_CSV.read_text(encoding="utf-8") if (not write_csv and SIGNAL_CSV.exists()) else None
+    if write_csv:
+        pd.DataFrame(sec_rows).sort_values(["Status", "RS60_Pct"], ascending=[False, False]).to_csv(SECTOR_CSV, index=False)
 
     sheet = save_sector_gated_signal_sheet(close_mat, nifty_c, ind_map, top_k=8, max_per_sector=2, min_history_days=252)
+    if not write_csv and prev_sig_text is not None:
+        SIGNAL_CSV.write_text(prev_sig_text, encoding="utf-8")
     info = {
         "as_of": pd.to_datetime(close_mat.index[-1]).strftime("%Y-%m-%d"),
         "nifty_close": round(n_close, 2),
@@ -248,12 +293,13 @@ def init_ledger_if_missing(reinit: bool = False) -> pd.DataFrame:
 
 
 def fetch_latest_closes(symbols: list[str]) -> dict[str, tuple[str, float, float]]:
-    """Fetch 1Y daily closes to return (as_of, ltp, ema200) for stocks, NIFTY, Brent & VIX."""
+    """Fetch 1Y daily closes (patched with live 5m close after 15:25 IST if 1d lags)."""
     tickers = [f"{s}.NS" for s in symbols] + ["^NSEI", "BZ=F", "^INDIAVIX"]
     raw = yf.download(tickers, period="18mo", interval="1d", progress=False, auto_adjust=True)["Close"]
     if isinstance(raw, pd.Series):
         raw = raw.to_frame(name=tickers[0])
     raw.index = pd.to_datetime(raw.index).tz_localize(None)
+    raw = _append_today_intraday_row(raw, tickers)
     nifty_s = raw["^NSEI"].dropna()
     as_of = nifty_s.index[-1].strftime("%Y-%m-%d")
     out = {}
@@ -408,22 +454,54 @@ def get_mtm_snapshot() -> dict:
     }
 
 
-def rebalance_portfolio() -> dict:
+def preview_rebalance() -> dict:
+    """Non-mutating preview of what FPI 150 rebalance would Keep, Sell, and Buy right now."""
+    old_ledger = pd.read_csv(LEDGER_CSV) if LEDGER_CSV.exists() else pd.DataFrame()
+    open_old = old_ledger[old_ledger["Status"] == "OPEN"].copy() if not old_ledger.empty else pd.DataFrame()
+    sig_df, info = refresh_fpi150_live_signals(use_live_yf=True, write_csv=False)
+    buys = sig_df[sig_df["Signal"].str.startswith("BUY")].copy() if info["regime"] == "RISK-ON" else pd.DataFrame()
+    target_syms = set(buys["Symbol"].tolist()) if not buys.empty else set()
+    held_syms = set(open_old["Symbol"].tolist()) if not open_old.empty else set()
+    freed_idle = float(open_old["Idle_Cash_INR"].sum()) if not open_old.empty and "Idle_Cash_INR" in open_old.columns else 0.0
+    return {
+        "as_of": info["as_of"],
+        "regime": info["regime"],
+        "keep": sorted(held_syms & target_syms),
+        "sell": sorted(held_syms - target_syms),
+        "buy": [r["Symbol"] for _, r in buys.iterrows() if r["Symbol"] not in held_syms] if not buys.empty else [],
+        "freed_idle_inr": round(freed_idle, 2),
+        "leading_sectors": info["leading_sectors"],
+    }
+
+
+def rebalance_portfolio(sync_github: bool = False, force: bool = False) -> dict:
     """Run live FPI 150 scan and rebalance paper_ledger.csv (keeps continuing Top-8)."""
     init_ledger_if_missing(reinit=False)
     meta = _load_meta()
     old_ledger = pd.read_csv(LEDGER_CSV)
     open_old = old_ledger[old_ledger["Status"] == "OPEN"].copy()
 
-    sig_df, info = refresh_fpi150_live_signals(use_live_yf=True)
+    sig_df, info = refresh_fpi150_live_signals(use_live_yf=True, write_csv=True)
     rebal_dt = info["as_of"]
+    if (not force) and str(meta.get("last_rebalance_date", "")) == rebal_dt:
+        return {
+            "skipped": True,
+            "rebalance_date": rebal_dt,
+            "regime": info["regime"],
+            "sold": [],
+            "bought": [],
+            "kept": open_old["Symbol"].tolist(),
+            "leading_sectors": info["leading_sectors"],
+            "snapshot": get_mtm_snapshot(),
+        }
+
     buys = sig_df[sig_df["Signal"].str.startswith("BUY")].copy() if info["regime"] == "RISK-ON" else pd.DataFrame()
     target_syms = set(buys["Symbol"].tolist()) if not buys.empty else set()
 
     all_syms = sorted(set(open_old["Symbol"].tolist()) | target_syms)
     prices = fetch_latest_closes(all_syms)
 
-    # 1. Sell exited positions & keep continuing ones
+    # 1. Sell exited positions & sweep idle cash from kept positions so no cash sits trapped
     cash_pool = float(meta.get("unallocated_cash_inr", 0.0))
     kept_rows = []
     closed_logs = []
@@ -436,7 +514,12 @@ def rebalance_portfolio() -> dict:
         qty = int(r["Qty"])
         idle = float(r["Idle_Cash_INR"])
         if sym in target_syms:
-            kept_rows.append(r.to_dict())
+            kd = r.to_dict()
+            if idle > 0:
+                cash_pool += idle
+                kd["Slot_Alloc_INR"] = round(float(kd["Slot_Alloc_INR"]) - idle, 2)
+                kd["Idle_Cash_INR"] = 0.0
+            kept_rows.append(kd)
         else:
             gross_proc = qty * px
             sell_cost = (CNC_PROFILE.compute_leg_cost(gross_proc, "sell")["total"] + CDSL_DP_CHARGE_INR) if qty > 0 else 0.0
@@ -502,9 +585,10 @@ def rebalance_portfolio() -> dict:
                 sc = float(r.get("RiskAdj_Score", 0.0))
                 px = prices[sym][1]
                 buy_reason = f"FPI 150 | Leading ({ind}) | Score {sc:.2f} | Close > EMA200 & Max 2/Sec"
-                row, _ = _buy_whole_shares(sym, ind, rebal_dt, px, per_new_cap, reason=buy_reason)
+                row, idle_left = _buy_whole_shares(sym, ind, rebal_dt, px, per_new_cap, reason=buy_reason)
                 spent = row["Qty"] * px + row["Entry_Charges_INR"]
                 avail_cash -= spent
+                row["Slot_Alloc_INR"] = round(spent, 2)
                 row["Idle_Cash_INR"] = 0.0
                 new_rows.append(row)
                 gross_b = round(row["Qty"] * px, 2)
@@ -533,15 +617,27 @@ def rebalance_portfolio() -> dict:
         "regime": info["regime"],
     })
     _save_meta(meta)
+    snap = get_mtm_snapshot()
+
+    sync_res = None
+    if sync_github:
+        batch = {}
+        for p in (LEDGER_CSV, ORDER_BOOK_CSV, HISTORY_CSV, NAV_CSV, SIGNAL_CSV, SECTOR_CSV, META_JSON):
+            if p.exists():
+                batch[f"backtests/{p.name}"] = p.read_text(encoding="utf-8")
+        if batch:
+            sync_res = save_repo_files_batch(batch, f"Rebalance FPI 150 Portfolio ({rebal_dt} | {info['regime']})")
 
     return {
+        "skipped": False,
         "rebalance_date": rebal_dt,
         "regime": info["regime"],
         "sold": [c["Symbol"] for c in closed_logs],
         "bought": [r["Symbol"] for r in new_entrants],
         "kept": sorted(kept_syms),
         "leading_sectors": info["leading_sectors"],
-        "snapshot": get_mtm_snapshot(),
+        "snapshot": snap,
+        "sync": sync_res,
     }
 
 

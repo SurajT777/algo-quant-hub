@@ -45,15 +45,19 @@ def main() -> None:
 
     if "--rebalance-on-due" in sys.argv:
         reb_dt = snap["next_rebalance"]["date"]
-        if today_str == reb_dt and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 25)):
+        # Execute after 15:45 IST (once NSE 3:30-3:45 CAS Closing Price settles)
+        if today_str == reb_dt and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 45)):
             meta_last = snap.get("last_rebalance_date", "")
             if meta_last != today_str:
-                res_reb = rebalance_portfolio()
-                print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], res_reb["regime"])
+                res_reb = rebalance_portfolio(sync_github=False)
+                if res_reb.get("skipped"):
+                    print("4. Month-End Rebalance skipped (already done for", res_reb["rebalance_date"], ")")
+                else:
+                    print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Regime:", res_reb["regime"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
             else:
                 print("4. Month-End Rebalance already executed today.")
         else:
-            print(f"4. Month-End Rebalance not due right now (next={reb_dt} >= 15:25 IST).")
+            print(f"4. Month-End Rebalance waiting for {reb_dt} >= 15:45 IST (Post-CAS Close).")
 
 
 if __name__ == "__main__":

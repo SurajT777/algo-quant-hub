@@ -119,3 +119,66 @@ def save_repo_file(rel_path: str, content_str: str, commit_message: str) -> dict
         return {"local_ok": True, "cloud_synced": False, "status": f"GITHUB_PUT_ERR HTTP {exc.code}"}
     except Exception as exc:
         return {"local_ok": True, "cloud_synced": False, "status": f"GITHUB_PUT_ERR: {type(exc).__name__}"}
+
+
+def save_repo_files_batch(files: dict[str, str], commit_message: str) -> dict:
+    """Write multiple files locally and commit all of them atomically to GitHub."""
+    clean_files: dict[str, str] = {}
+    for rel_path, content_str in files.items():
+        rel_clean = rel_path.replace("\\", "/").lstrip("/")
+        target = ROOT / rel_clean
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.write_text(content_str, encoding="utf-8")
+            clean_files[rel_clean] = content_str
+        except Exception as exc:
+            return {"local_ok": False, "cloud_synced": False, "status": f"LOCAL_WRITE_ERROR ({rel_clean}): {exc}"}
+
+    sec = get_runtime_secrets()
+    token = (sec.get("GITHUB_TOKEN") or sec.get("GH_SYNC_TOKEN") or "").strip()
+    if not token:
+        return {
+            "local_ok": True,
+            "cloud_synced": False,
+            "status": "LOCAL_ONLY (Add GITHUB_TOKEN in Streamlit Secrets for reboot-proof Cloud Sync)",
+        }
+
+    repo = (sec.get("GITHUB_REPO") or DEFAULT_REPO).strip()
+    branch = (sec.get("GITHUB_BRANCH") or DEFAULT_BRANCH).strip()
+    base_api = f"https://api.github.com/repos/{repo}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "AlgoQuantHub-CloudSync",
+        "Content-Type": "application/json",
+    }
+
+    def _gh(method: str, path: str, payload: dict | None = None) -> dict:
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(f"{base_api}{path}", data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        ref = _gh("GET", f"/git/ref/heads/{branch}")
+        head_sha = ref["object"]["sha"]
+        head_commit = _gh("GET", f"/git/commits/{head_sha}")
+        base_tree = head_commit["tree"]["sha"]
+
+        tree_items = []
+        for path, text in clean_files.items():
+            blob = _gh("POST", "/git/blobs", {"content": text, "encoding": "utf-8"})
+            tree_items.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+
+        new_tree = _gh("POST", "/git/trees", {"base_tree": base_tree, "tree": tree_items})
+        new_commit = _gh(
+            "POST",
+            "/git/commits",
+            {"message": commit_message, "tree": new_tree["sha"], "parents": [head_sha]},
+        )
+        _gh("PATCH", f"/git/refs/heads/{branch}", {"sha": new_commit["sha"]})
+        return {"local_ok": True, "cloud_synced": True, "status": f"GITHUB_BATCH_SYNCED ({new_commit['sha'][:7]})"}
+    except urllib.error.HTTPError as exc:
+        return {"local_ok": True, "cloud_synced": False, "status": f"GITHUB_BATCH_ERR HTTP {exc.code}"}
+    except Exception as exc:
+        return {"local_ok": True, "cloud_synced": False, "status": f"GITHUB_BATCH_ERR: {type(exc).__name__}"}

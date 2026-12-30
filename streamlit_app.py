@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtests.cloud_state import is_github_sync_configured, save_repo_file
+from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
 from backtests.nse_calendar import next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
@@ -31,6 +31,7 @@ from backtests.option_desk import (
     evaluate_open_option_positions,
     execute_option_paper_trade,
 )
+from backtests.paper_tracker import preview_rebalance, rebalance_portfolio
 
 BACKTESTS = ROOT / "backtests"
 LEDGER_CSV = BACKTESTS / "paper_ledger.csv"
@@ -879,7 +880,7 @@ def render_dashboard_body(theme_choice: str) -> None:
     vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
     day_nav_pct = (tot_day_pnl / max(1.0, nav - tot_day_pnl)) * 100.0
 
-    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:45 PM+</strong> <span class="pill pill-a">{sessions_left}T / {days_left}d left ({month_sessions} sess)</span></span>'
+    rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:45–4:00 PM IST (Post-CAS)</strong> <span class="pill pill-a">{sessions_left}T / {days_left}d left ({month_sessions} sess)</span></span>'
     render_html(
         f'<div class="aq-ticker">'
         f'<span class="aq-chip">FEED: <strong>{esc(feed_note)}</strong> · <span class="pill {"pill-g" if regime == "RISK-ON" else "pill-r"}">NIFTY {regime}</span></span>'
@@ -893,9 +894,9 @@ def render_dashboard_body(theme_choice: str) -> None:
 
     if (not in_options_only) and days_left <= 5:
         msg = (
-            f"STOCKS (CASH) REBALANCE DUE TODAY ({rebal_dt} 3:45 PM+ IST) — Laptop se FPI 150 Month-End Rebalance run karein."
+            f"STOCKS (CASH) REBALANCE DUE TODAY ({rebal_dt} 3:45–4:00 PM IST Post-CAS Close) — Cloud Guardian auto-run karega ya Portfolio -> Stocks mein PIN se run karein."
             if days_left == 0
-            else f"Stocks (Cash) Month-End Rebalance Alert ({days_left} days left) — {rebal_dt} 3:45 PM+ IST (FPI 150 only)."
+            else f"Stocks (Cash) Month-End Rebalance Alert ({days_left} days / {sessions_left}T left) — {rebal_dt} 3:45–4:00 PM IST Post-CAS Close (FPI 150 only)."
         )
         render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">STOCKS CASH ONLY</span></div>')
 
@@ -972,6 +973,43 @@ def render_dashboard_body(theme_choice: str) -> None:
             s_i = sub_opts.index(s_lbl)
             if s_i == 0:
                 _render_positions_table(holdings)
+                with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=False):
+                    st.caption(
+                        "NSE Timing Logic: 3:30 PM normal equity market close -> 3:30–3:40 PM CAS (Closing Auction Session) "
+                        "-> 3:40–3:45 PM official CAS Closing Price match -> 3:50–4:00 PM Post-Close session. "
+                        "Auto Cloud Guardian month-end par 3:45+ PM IST ke baad khud chalega, ya aap niche PIN dalkar manually run kar sakte hain."
+                    )
+                    rc1, rc2, rc3 = st.columns([1.4, 1.4, 1.4], gap="small")
+                    with rc1:
+                        if st.button("👁️ Preview What Changes", key="btn_preview_reb", use_container_width=True):
+                            with st.spinner("Scanning FPI 150 Top-8..."):
+                                st.session_state["aq_reb_preview"] = preview_rebalance()
+                    with rc2:
+                        pin_in = st.text_input("Safety Lock PIN", type="password", placeholder="Enter PIN (default 5180)", key="inp_reb_pin", label_visibility="collapsed")
+                    with rc3:
+                        expected_pin = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
+                        if st.button("⚡ Execute Rebalance Now", key="btn_exec_reb", use_container_width=True):
+                            if pin_in.strip() != expected_pin:
+                                st.error("Wrong Safety Lock PIN! Unintentional rebalance blocked.")
+                            else:
+                                with st.spinner("Executing FPI 150 rebalance + GitHub sync..."):
+                                    r_exec = rebalance_portfolio(sync_github=True, force=False)
+                                    if r_exec.get("skipped"):
+                                        st.warning(f"Already rebalanced for {r_exec['rebalance_date']}.")
+                                    else:
+                                        st.session_state.pop("aq_reb_preview", None)
+                                        st.success(f"Rebalanced ({r_exec['rebalance_date']}) | Sold: {r_exec['sold']} | Bought: {r_exec['bought']} | Sync: {r_exec.get('sync', {}).get('status', 'LOCAL')}")
+                                        st.rerun()
+
+                    pv = st.session_state.get("aq_reb_preview")
+                    if pv:
+                        st.info(
+                            f"**Dry-Run Preview ({pv['as_of']} · {pv['regime']})**\n\n"
+                            f"- **Keep (No Churn):** {', '.join(pv['keep']) or 'None'}\n"
+                            f"- **SELL (Exit):** {', '.join(pv['sell']) or 'None'}\n"
+                            f"- **BUY (Enter):** {', '.join(pv['buy']) or 'None'}\n"
+                            f"- **Swept Idle Cash Re-investable:** ₹{pv['freed_idle_inr']:,.2f}"
+                        )
             elif s_i == 1:
                 scards = []
                 for _, sr in sec_df.iterrows():
