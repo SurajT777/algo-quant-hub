@@ -485,6 +485,12 @@ def send_telegram_alert(message: str) -> dict:
         with urllib.request.urlopen(req, timeout=6) as resp:
             payload = json.loads(resp.read().decode("utf-8", "ignore"))
         return {"ok": bool(payload.get("ok")), "reason": "SENT" if payload.get("ok") else payload.get("description", "Failed")}
+    except urllib.error.HTTPError as he:
+        try:
+            desc = json.loads(he.read().decode("utf-8", "ignore")).get("description", f"HTTP {he.code}")
+        except Exception:
+            desc = f"HTTP {he.code}"
+        return {"ok": False, "reason": f"Telegram {he.code}: {desc}"}
     except Exception as exc:
         return {"ok": False, "reason": f"Telegram {type(exc).__name__}"}
 
