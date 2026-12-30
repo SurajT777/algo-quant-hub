@@ -102,10 +102,8 @@ def _angel_headers(api_key: str, jwt: str = "") -> dict[str, str]:
 
 
 def _session_key() -> str:
-    """SEBI daily broker session resets early morning (~05:30 IST)."""
-    now = ist_now()
-    eff_d = now.date() if (now.hour > 5 or (now.hour == 5 and now.minute >= 45)) else (now.date() - timedelta(days=1))
-    return eff_d.strftime("%Y-%m-%d")
+    """Angel One SmartAPI JWT expires at 00:00 IST calendar boundary."""
+    return ist_today().strftime("%Y-%m-%d")
 
 
 def get_angel_jwt(force: bool = False) -> tuple[str | None, str]:
@@ -179,7 +177,9 @@ def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries:
             if payload.get("status") and isinstance(payload.get("data"), dict):
                 return {"ok": True, "fetched": payload["data"].get("fetched", []), "unfetched": payload["data"].get("unfetched", [])}
             err_cd = str(payload.get("errorcode") or "")
-            if err_cd in ("AG8001", "AB8050", "AB8051", "AG8002") and attempt < retries:
+            msg_low = str(payload.get("message") or "").lower()
+            is_tok_err = err_cd in ("AG8001", "AB8050", "AB8051", "AG8002") or any(w in msg_low for w in ("invalid token", "expired", "unauth"))
+            if is_tok_err and attempt < retries:
                 jwt, _ = get_angel_jwt(force=True)
                 if jwt:
                     continue

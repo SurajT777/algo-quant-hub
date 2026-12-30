@@ -99,6 +99,42 @@ def _append_today_intraday_row(raw_df: pd.DataFrame, tickers: list[str]) -> pd.D
         return raw_df
 
 
+def _angel_effective_session_date() -> date:
+    """Latest active/completed NSE trading date reflected by Angel One LTP quotes."""
+    now_ist = ist_now()
+    d = now_ist.date()
+    if is_nse_trading_day(d) and (now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute >= 15)):
+        return d
+    probe = d - timedelta(days=1)
+    for _ in range(10):
+        if is_nse_trading_day(probe):
+            return probe
+        probe -= timedelta(days=1)
+    return d
+
+
+def _overlay_angel_daily_bar(raw_df: pd.DataFrame, syms: list[str]) -> pd.DataFrame:
+    """Overlay exact Angel One SmartAPI close/LTP onto the latest active NSE session row."""
+    if not is_angel_configured():
+        return raw_df
+    try:
+        aq = fetch_angel_nse_quotes(syms)
+        if not aq.get("ok"):
+            return raw_df
+        eff_ts = pd.Timestamp(_angel_effective_session_date())
+        # Never overwrite with an older date if raw_df already has a fresher bar
+        if not raw_df.empty and pd.to_datetime(raw_df.index.max()) > eff_ts:
+            return raw_df
+        out = raw_df.copy()
+        for sym, qv in aq["quotes"].items():
+            col = sym if (sym.startswith("^") or "=" in sym) else f"{sym}.NS"
+            if col in out.columns and qv["ltp"] > 0:
+                out.loc[eff_ts, col] = float(qv["ltp"])
+        return out.sort_index()
+    except Exception:
+        return raw_df
+
+
 def refresh_fpi150_live_signals(use_live_yf: bool = False, write_csv: bool = True) -> tuple[pd.DataFrame, dict]:
     """Compute Leading-Sector + Max-2/Sector Top-8 signals on NIFTY INDIA FPI 150."""
     fpi_syms, ind_map = fetch_index_meta(INDEX_URLS["NIFTY INDIA FPI 150"])
@@ -108,6 +144,7 @@ def refresh_fpi150_live_signals(use_live_yf: bool = False, write_csv: bool = Tru
         raw = yf.download(tickers, period="18mo", interval="1d", progress=False, auto_adjust=True, threads=True)["Close"]
         raw.index = pd.to_datetime(raw.index).tz_localize(None)
         raw = _append_today_intraday_row(raw, tickers)
+        raw = _overlay_angel_daily_bar(raw, sorted(fpi_syms) + ["^NSEI"])
         nifty_c = raw["^NSEI"].dropna()
         stock_cols = [c for c in raw.columns if c != "^NSEI"]
         close_mat = raw[stock_cols].rename(columns=lambda c: c.replace(".NS", "")).ffill(limit=3)
@@ -315,17 +352,17 @@ def fetch_latest_closes(symbols: list[str]) -> dict[str, tuple[str, float, float
         out[sym] = (ser.index[-1].strftime("%Y-%m-%d"), ltp, ema200)
     out["^NSEI"] = (as_of, out["^NSEI"][1], out["^NSEI"][2])
 
-    # Overlay live Angel One LTP on trading days after 09:15 IST so NSE cash/NIFTY never lags Yahoo
-    now_ist = ist_now()
-    if is_angel_configured() and is_nse_trading_day(now_ist.date()) and (now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute >= 15)):
+    # Overlay zero-lag Angel One SmartAPI close/LTP (always holds latest NSE session even overnight)
+    if is_angel_configured():
         try:
-            aq = fetch_angel_nse_quotes(symbols + ["^NSEI", "^INDIAVIX"])
-            if aq.get("ok"):
-                qmap = aq["quotes"]
-                today_s = now_ist.strftime("%Y-%m-%d")
-                for sym, qv in qmap.items():
-                    if sym in out and qv["ltp"] > 0:
-                        out[sym] = (today_s, float(qv["ltp"]), out[sym][2])
+            eff_str = _angel_effective_session_date().strftime("%Y-%m-%d")
+            if eff_str >= as_of:
+                aq = fetch_angel_nse_quotes(symbols + ["^NSEI", "^INDIAVIX"])
+                if aq.get("ok"):
+                    qmap = aq["quotes"]
+                    for sym, qv in qmap.items():
+                        if sym in out and qv["ltp"] > 0:
+                            out[sym] = (eff_str, float(qv["ltp"]), out[sym][2])
         except Exception:
             pass
     return out
