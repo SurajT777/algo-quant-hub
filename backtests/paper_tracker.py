@@ -455,26 +455,59 @@ def get_mtm_snapshot() -> dict:
 
 
 def preview_rebalance() -> dict:
-    """Non-mutating preview of what FPI 150 rebalance would Keep, Sell, and Buy right now."""
+    """Non-mutating preview of what FPI 150 rebalance would Keep, Sell, Buy + Order Basket."""
     old_ledger = pd.read_csv(LEDGER_CSV) if LEDGER_CSV.exists() else pd.DataFrame()
     open_old = old_ledger[old_ledger["Status"] == "OPEN"].copy() if not old_ledger.empty else pd.DataFrame()
+    meta = _load_meta()
     sig_df, info = refresh_fpi150_live_signals(use_live_yf=True, write_csv=False)
     buys = sig_df[sig_df["Signal"].str.startswith("BUY")].copy() if info["regime"] == "RISK-ON" else pd.DataFrame()
     target_syms = set(buys["Symbol"].tolist()) if not buys.empty else set()
     held_syms = set(open_old["Symbol"].tolist()) if not open_old.empty else set()
     freed_idle = float(open_old["Idle_Cash_INR"].sum()) if not open_old.empty and "Idle_Cash_INR" in open_old.columns else 0.0
+
+    # Estimate exact broker basket quantities (ready for 3:25-3:29 PM or 3:31-3:36 PM CAS)
+    basket: list[dict] = []
+    cash_pool = float(meta.get("unallocated_cash_inr", 0.0)) + freed_idle
+    kept_val = 0.0
+    sell_rows = []
+    buy_px_map = dict(zip(buys["Symbol"], buys["Close"])) if not buys.empty else {}
+    all_px = fetch_latest_closes(sorted(held_syms | target_syms)) if (held_syms or target_syms) else {}
+    for _, r in open_old.iterrows():
+        s = r["Symbol"]
+        px = float(all_px.get(s, (info["as_of"], float(r["Entry_Price"]), 0.0))[1])
+        if math.isnan(px) or px <= 0:
+            px = float(r["Entry_Price"])
+        q = int(r["Qty"])
+        if s in target_syms:
+            kept_val += q * px
+        else:
+            cash_pool += max(0.0, q * px - 35.0)
+            sell_rows.append({"Side": "SELL", "Symbol": s, "Est_Qty": q, "Est_Px": round(px, 2), "Est_Val": round(q * px, 2)})
+
+    basket.extend(sell_rows)
+    new_df = buys[~buys["Symbol"].isin(held_syms)] if not buys.empty else pd.DataFrame()
+    if info["regime"] == "RISK-ON" and not new_df.empty:
+        slot_cap = (cash_pool + kept_val) / max(len(target_syms), 1)
+        per_cap = min(slot_cap, cash_pool / len(new_df))
+        for _, br in new_df.iterrows():
+            s = str(br["Symbol"])
+            px = float(buy_px_map.get(s, br["Close"]))
+            q = max(0, math.floor((per_cap * 0.998) / px)) if px > 0 else 0
+            basket.append({"Side": "BUY", "Symbol": s, "Est_Qty": q, "Est_Px": round(px, 2), "Est_Val": round(q * px, 2)})
+
     return {
         "as_of": info["as_of"],
         "regime": info["regime"],
         "keep": sorted(held_syms & target_syms),
         "sell": sorted(held_syms - target_syms),
-        "buy": [r["Symbol"] for _, r in buys.iterrows() if r["Symbol"] not in held_syms] if not buys.empty else [],
+        "buy": [r["Symbol"] for _, r in new_df.iterrows()] if not new_df.empty else [],
         "freed_idle_inr": round(freed_idle, 2),
         "leading_sectors": info["leading_sectors"],
+        "basket": basket,
     }
 
 
-def rebalance_portfolio(sync_github: bool = False, force: bool = False) -> dict:
+def rebalance_portfolio(sync_github: bool = False, force: bool = False, require_date: str | None = None) -> dict:
     """Run live FPI 150 scan and rebalance paper_ledger.csv (keeps continuing Top-8)."""
     init_ledger_if_missing(reinit=False)
     meta = _load_meta()
@@ -483,9 +516,22 @@ def rebalance_portfolio(sync_github: bool = False, force: bool = False) -> dict:
 
     sig_df, info = refresh_fpi150_live_signals(use_live_yf=True, write_csv=True)
     rebal_dt = info["as_of"]
+    if require_date and rebal_dt != require_date:
+        return {
+            "skipped": True,
+            "reason": f"Waiting for {require_date} finalized close (feed gave {rebal_dt})",
+            "rebalance_date": rebal_dt,
+            "regime": info["regime"],
+            "sold": [],
+            "bought": [],
+            "kept": open_old["Symbol"].tolist(),
+            "leading_sectors": info["leading_sectors"],
+            "snapshot": get_mtm_snapshot(),
+        }
     if (not force) and str(meta.get("last_rebalance_date", "")) == rebal_dt:
         return {
             "skipped": True,
+            "reason": f"Already rebalanced for {rebal_dt}",
             "rebalance_date": rebal_dt,
             "regime": info["regime"],
             "sold": [],
@@ -511,6 +557,8 @@ def rebalance_portfolio(sync_github: bool = False, force: bool = False) -> dict:
     for _, r in open_old.iterrows():
         sym = r["Symbol"]
         px = prices[sym][1]
+        if math.isnan(px) or px <= 0:
+            px = float(r["Entry_Price"])
         qty = int(r["Qty"])
         idle = float(r["Idle_Cash_INR"])
         if sym in target_syms:

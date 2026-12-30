@@ -155,7 +155,7 @@ def verify_fyers_payload(payload: dict, expected_key: str = "optionsChain") -> t
 def fyers_get_verified(url: str, params: dict, expected_key: str = "optionsChain", timeout: float = 8.0, retries: int = 2) -> dict:
     """Execute throttled, timeout-guarded FYERS GET with automatic 429 & retry verification."""
     env = load_local_env()
-    app_id = env.get("FYERS_APP_ID", "").strip()
+    app_id = (env.get("FYERS_APP_ID") or env.get("FYERS_CLIENT_ID") or "").strip()
     token = env.get("FYERS_ACCESS_TOKEN", "").strip()
     if not app_id or not token:
         return {

@@ -279,9 +279,18 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         strategy_name = "Iron Condor (100% Hedged)"
 
     # Expected Move & Strikes using true holiday-adjusted TRADING DTE
+    # For single stocks (e.g. LAURUSLABS), use max(India VIX, Stock 63D Realized Vol) instead of low index VIX!
     t_yr = max(1, trading_dte) / 252.0
-    iv_dec = min(0.55, max(0.095, (vix_now / 100.0) * 1.08))
-    exp_move = spot * (vix_now / 100.0) * math.sqrt(t_yr)
+    eff_vol = vix_now / 100.0
+    if not is_index:
+        try:
+            rv63 = float(df_d["Close"].pct_change().rolling(63).std().iloc[-1] * math.sqrt(252.0))
+            if not math.isnan(rv63) and rv63 > 0.05:
+                eff_vol = max(eff_vol, min(0.85, rv63))
+        except Exception:
+            pass
+    iv_dec = min(0.80, max(0.095, eff_vol * 1.06))
+    exp_move = spot * eff_vol * math.sqrt(t_yr)
     exp_hi = round(spot + exp_move, 1)
     exp_lo = round(spot - exp_move, 1)
     event_cushion = 0.25 if ev_risk["level"] == "ELEVATED_CAUTION" else 0.0

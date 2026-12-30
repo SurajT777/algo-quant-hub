@@ -818,7 +818,13 @@ def render_dashboard_body(theme_choice: str) -> None:
     tot_stock, tot_idle, tot_cost, tot_day_pnl = 0.0, unalloc_cash, 0.0, 0.0
     for _, r in open_df.iterrows():
         sym = r["Symbol"]
-        _, ltp, prev_c, ema200, day_pct = prices[sym]
+        _, ltp, prev_c, ema200, day_pct = prices.get(sym, (as_of, float("nan"), float("nan"), float("nan"), 0.0))
+        if math.isnan(ltp) or ltp <= 0:
+            ltp = float(r["Entry_Price"])
+        if math.isnan(prev_c) or prev_c <= 0:
+            prev_c = ltp
+        if math.isnan(day_pct):
+            day_pct = 0.0
         qty = int(r["Qty"])
         idle = float(r["Idle_Cash_INR"])
         alloc = float(r["Slot_Alloc_INR"])
@@ -901,16 +907,19 @@ def render_dashboard_body(theme_choice: str) -> None:
         render_html(f'<div class="aq-alert"><span>⏰ <strong>{esc(msg)}</strong></span><span class="pill pill-a">STOCKS CASH ONLY</span></div>')
 
     # ==================== TAB 0: HOME ====================
+    opt_realized_all = float(opt_ledger_df["Realized_PnL_INR"].sum()) if (not opt_ledger_df.empty and "Realized_PnL_INR" in opt_ledger_df.columns) else 0.0
+    opt_nav = pools["options_hedged_inr"] + opt_realized_all
     if p_idx == 0:
         pnl_cls = "pos" if nav_pnl >= 0 else "neg"
         alp_cls = "pos" if alpha >= 0 else "neg"
-        total_cap = pools["stocks_cash_inr"] + pools["options_hedged_inr"]
+        opt_cls = "pos" if opt_realized_all >= 0 else "neg"
+        total_cap = nav + opt_nav
         render_html(
             f'<div class="aq-kpi-grid">'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks (Cash) Ledger</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {pnl_cls}">Pool {inr(pools["stocks_cash_inr"])} · {nav_pnl:+,.2f} ({sgn_pct(port_ret)})</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)} since {esc(last_rebal)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Options (Hedged) Ledger</div><div class="aq-kpi-val">{inr(pools["options_hedged_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">0% Naked · 6Y Audit +13.53% CAGR</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Combined Desk Capital</div><div class="aq-kpi-val">{inr(total_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Cash {inr(pools["stocks_cash_inr"])} + Opt {inr(pools["options_hedged_inr"])}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Options (Hedged) Ledger</div><div class="aq-kpi-val">{inr(opt_nav)}</div><div class="aq-kpi-sub {opt_cls}">Pool {inr(pools["options_hedged_inr"])} · Realized {opt_realized_all:+,.2f}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Combined Desk Capital</div><div class="aq-kpi-val">{inr(total_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Cash {inr(nav)} + Opt {inr(opt_nav)}</div></div>'
             f'</div>'
         )
 
@@ -962,7 +971,7 @@ def render_dashboard_body(theme_choice: str) -> None:
             render_html(
                 f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(2, minmax(0, 1fr));margin-top:8px;">'
                 f'<div class="aq-kpi"><div class="aq-kpi-lbl">1. Stocks (Cash FPI 150 Ledger)</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {"pos" if nav_pnl>=0 else "neg"}">Pool {inr(pools["stocks_cash_inr"])} · Deployed {inr(tot_stock)} · Idle {inr(tot_idle)} · {sgn_pct(port_ret)}</div></div>'
-                f'<div class="aq-kpi"><div class="aq-kpi-lbl">2. Options (0% Naked Hedged Ledger)</div><div class="aq-kpi-val">{inr(pools["options_hedged_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Separate F&amp;O Margin Pool · Weekly Hedged Credit Spreads / Iron Condor</div></div>'
+                f'<div class="aq-kpi"><div class="aq-kpi-lbl">2. Options (0% Naked Hedged Ledger)</div><div class="aq-kpi-val">{inr(opt_nav)}</div><div class="aq-kpi-sub {"pos" if opt_realized_all>=0 else "neg"}">Pool {inr(pools["options_hedged_inr"])} · Realized {opt_realized_all:+,.2f} · 0% Naked</div></div>'
                 f'</div>'
             )
             _render_positions_table(holdings)
@@ -1003,12 +1012,14 @@ def render_dashboard_body(theme_choice: str) -> None:
 
                     pv = st.session_state.get("aq_reb_preview")
                     if pv:
+                        b_lines = " | ".join(f"{b['Side']} {b['Symbol']} x{b['Est_Qty']} @ ₹{b['Est_Px']:,.2f}" for b in pv.get("basket", [])) or "Zero orders (portfolio already aligned)"
                         st.info(
                             f"**Dry-Run Preview ({pv['as_of']} · {pv['regime']})**\n\n"
                             f"- **Keep (No Churn):** {', '.join(pv['keep']) or 'None'}\n"
                             f"- **SELL (Exit):** {', '.join(pv['sell']) or 'None'}\n"
                             f"- **BUY (Enter):** {', '.join(pv['buy']) or 'None'}\n"
-                            f"- **Swept Idle Cash Re-investable:** ₹{pv['freed_idle_inr']:,.2f}"
+                            f"- **Swept Idle Cash Re-investable:** ₹{pv['freed_idle_inr']:,.2f}\n"
+                            f"- **Broker Execution Basket (3:25 Market / 3:31 CAS):** {b_lines}"
                         )
             elif s_i == 1:
                 scards = []
@@ -1071,7 +1082,10 @@ def render_dashboard_body(theme_choice: str) -> None:
                 ]
                 render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th></tr></thead><tbody>{"".join(otrs)}</tbody></table></div>')
         else:
-            render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">Option orders appear separately here once hedged option trades are logged in <code>option_paper_ledger.csv</code> (zero mixing with Cash Stock orders).</div>')
+            if opt_ledger_df.empty:
+                render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No Option orders logged yet in <code>option_paper_ledger.csv</code>. Go to <strong>Portfolio → Options (0% Naked)</strong> and click <strong>Log 1-Lot Hedged Paper Trade</strong>.</div>')
+            else:
+                render_html('<div class="aq-tbl-wrap" style="margin-top:8px;">' + opt_ledger_df.iloc[::-1].to_html(index=False, classes="aq-tbl") + '</div>')
 
     # ==================== TAB 4: MONEY (2 STRICTLY DIVIDED LEDGERS) ====================
     elif p_idx == 4:

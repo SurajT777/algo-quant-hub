@@ -49,9 +49,9 @@ def main() -> None:
         if today_str == reb_dt and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 45)):
             meta_last = snap.get("last_rebalance_date", "")
             if meta_last != today_str:
-                res_reb = rebalance_portfolio(sync_github=False)
+                res_reb = rebalance_portfolio(sync_github=False, require_date=today_str)
                 if res_reb.get("skipped"):
-                    print("4. Month-End Rebalance skipped (already done for", res_reb["rebalance_date"], ")")
+                    print("4. Month-End Rebalance skipped:", res_reb.get("reason", res_reb["rebalance_date"]))
                 else:
                     print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Regime:", res_reb["regime"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
             else:
