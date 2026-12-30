@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.angel_connector import is_telegram_configured, send_telegram_alert
 from backtests.nse_calendar import ist_now, ist_today, next_month_rebalance_info, sync_nse_holidays_from_live
 from backtests.option_desk import evaluate_open_option_positions
 from backtests.paper_tracker import get_mtm_snapshot, rebalance_portfolio
@@ -35,6 +36,9 @@ def main() -> None:
         f"2. Options Monitor: {len(opt_eval['open_rows'])} open | "
         f"{len(opt_eval['closed_now'])} auto-closed -> {opt_eval['closed_now']}"
     )
+    if opt_eval["closed_now"] and is_telegram_configured():
+        lines = [f"• {c['Underlying']} ({c['Trade_ID']}): {c['Status']} | Net ₹{c['Net_INR']:+,.2f}" for c in opt_eval["closed_now"]]
+        send_telegram_alert("🛡️ Algo Quant Option SL / Expiry Alert\n" + "\n".join(lines))
 
     snap = get_mtm_snapshot()
     print(
@@ -53,7 +57,16 @@ def main() -> None:
                 if res_reb.get("skipped"):
                     print("4. Month-End Rebalance skipped:", res_reb.get("reason", res_reb["rebalance_date"]))
                 else:
-                    print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Regime:", res_reb["regime"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
+                    msg = (
+                        f"🔄 Algo Quant FPI 150 Rebalanced ({res_reb['rebalance_date']} | {res_reb['regime']})\n"
+                        f"Keep: {', '.join(res_reb['kept']) or 'None'}\n"
+                        f"SELL: {', '.join(res_reb['sold']) or 'None'}\n"
+                        f"BUY: {', '.join(res_reb['bought']) or 'None'}\n"
+                        f"NAV: ₹{res_reb['snapshot']['nav_inr']:,.2f} (Alpha {res_reb['snapshot']['alpha_pct']:+.2f}%)"
+                    )
+                    print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
+                    if is_telegram_configured():
+                        send_telegram_alert(msg)
             else:
                 print("4. Month-End Rebalance already executed today.")
         else:

@@ -26,6 +26,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.angel_connector import (
+    fetch_angel_nse_quotes,
+    fetch_angel_option_chain_safe,
+    fetch_angel_specific_option_legs,
+    is_angel_configured,
+)
 from backtests.cloud_state import save_repo_file
 from backtests.fyers_connector import fetch_fyers_option_chain_safe
 from backtests.nse_calendar import assess_option_event_risk, assess_stock_corporate_events, count_trading_days_between, ist_now, ist_today
@@ -242,6 +248,21 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     except Exception:
         pass
 
+    # Overlay freshest live Angel One SmartAPI Spot & India VIX when configured
+    if is_angel_configured():
+        try:
+            aq = fetch_angel_nse_quotes([yf_ticker, "^INDIAVIX"])
+            if aq.get("ok"):
+                qmap = aq["quotes"]
+                if yf_ticker in qmap and qmap[yf_ticker]["ltp"] > 0:
+                    spot = float(qmap[yf_ticker]["ltp"])
+                    ft = qmap[yf_ticker].get("feed_time")
+                    as_of = f"Angel Live ({ft})" if ft else f"Angel Live ({ist_now().strftime('%d-%b %H:%M IST')})"
+                if "^INDIAVIX" in qmap and qmap["^INDIAVIX"]["ltp"] > 0:
+                    vix_now = float(qmap["^INDIAVIX"]["ltp"])
+        except Exception:
+            pass
+
     # Event & NSE Holiday Guard (Budget, RBI MPC, US Fed FOMC, NSE closures + Stock Earnings/Corp Actions)
     ev_risk = assess_option_event_risk(start_d=ist_today(), cal_dte=dte)
     stock_ev = {"high_blocks": [], "cautions": [], "upcoming": [], "sources": []}
@@ -298,18 +319,39 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     step = 100.0 if ("BANK" in symbol or "SENSEX" in symbol) else (50.0 if is_index else max(5.0, round(spot * 0.01 / 5.0) * 5.0))
     wing = 6 * step  # 300pt on NIFTY, 600pt on BANKNIFTY/SENSEX
 
-    fyers_oi = fetch_fyers_option_chain_safe(symbol, strikecount=12)
-    strike_quotes = fyers_oi.get("strike_quotes", {}) if fyers_oi.get("ok") else {}
-    if fyers_oi.get("ok"):
+    # Chain priority: Angel One SmartAPI Live -> FYERS v3 -> NSE Web / VPVR Proxy
+    chain_res = fetch_angel_option_chain_safe(symbol, spot=spot, dte=dte, strikecount=11)
+    if not chain_res.get("ok"):
+        chain_res = fetch_fyers_option_chain_safe(symbol, strikecount=12)
+
+    strike_quotes = chain_res.get("strike_quotes", {}) if chain_res.get("ok") else {}
+    angel_exp = chain_res.get("expiry", "") if chain_res.get("mode") == "ANGEL_LIVE" else ""
+    if chain_res.get("ok") and chain_res.get("lot_size"):
+        lot_size = int(chain_res["lot_size"])
+
+    if chain_res.get("ok"):
+        src_lbl = "Angel SmartAPI Live" if chain_res["mode"] == "ANGEL_LIVE" else "FYERS Live"
         oi_info = {
-            "source": f"FYERS Live Option Chain ({fyers_oi['verified_at']})",
-            "call_wall": fyers_oi["call_wall"],
-            "put_wall": fyers_oi["put_wall"],
-            "max_pain": fyers_oi["max_pain"],
-            "pcr": fyers_oi["pcr"],
+            "source": f"{src_lbl} ({chain_res.get('expiry', '') or chain_res['verified_at']})",
+            "call_wall": chain_res["call_wall"],
+            "put_wall": chain_res["put_wall"],
+            "max_pain": chain_res["max_pain"],
+            "pcr": chain_res["pcr"],
         }
     else:
         oi_info = fetch_live_oi_walls(symbol, is_index=is_index)
+
+    def _bound_oi_put(base_k: float) -> float:
+        pw = oi_info.get("put_wall")
+        if pw and pw < spot and pw >= base_k - 0.45 * exp_move:
+            return min(base_k, float(pw))
+        return base_k
+
+    def _bound_oi_call(base_k: float) -> float:
+        cw = oi_info.get("call_wall")
+        if cw and cw > spot and cw <= base_k + 0.45 * exp_move:
+            return max(base_k, float(cw))
+        return base_k
 
     def _px(strike: float, kind: str, iv_mult: float) -> float:
         q = strike_quotes.get((float(strike), kind))
@@ -317,43 +359,46 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             return float(q["ltp"])
         return bs_price(spot, strike, t_yr, iv_dec * iv_mult, kind)
 
-    legs = []
+    leg_specs: list[tuple[str, str, str, float, float, str]] = []
     if "Bull Put" in strategy_name:
-        k_s = _round_strike(spot - (0.70 + event_cushion) * exp_move, step)
-        if oi_info["put_wall"] and oi_info["put_wall"] < spot:
-            k_s = min(k_s, float(oi_info["put_wall"]))
+        k_s = _bound_oi_put(_round_strike(spot - (0.70 + event_cushion) * exp_move, step))
         k_l = k_s - wing
-        legs = [
-            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_s, "Prem": _px(k_s, "PE", 1.05), "Role": "Income Seller"},
-            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_l, "Prem": _px(k_l, "PE", 1.12), "Role": "Mandatory Tail Hedge"},
+        leg_specs = [
+            ("Short Put (Credit)", "PE", "SELL", k_s, 1.05, "Income Seller"),
+            ("Long Hedge Put", "PE", "BUY", k_l, 1.12, "Mandatory Tail Hedge"),
         ]
     elif "Bear Call" in strategy_name:
-        k_s = _round_strike(spot + (0.70 + event_cushion) * exp_move, step)
-        if oi_info["call_wall"] and oi_info["call_wall"] > spot:
-            k_s = max(k_s, float(oi_info["call_wall"]))
+        k_s = _bound_oi_call(_round_strike(spot + (0.70 + event_cushion) * exp_move, step))
         k_l = k_s + wing
-        legs = [
-            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_s, "Prem": _px(k_s, "CE", 0.98), "Role": "Income Seller"},
-            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_l, "Prem": _px(k_l, "CE", 1.04), "Role": "Mandatory Tail Hedge"},
+        leg_specs = [
+            ("Short Call (Credit)", "CE", "SELL", k_s, 0.98, "Income Seller"),
+            ("Long Hedge Call", "CE", "BUY", k_l, 1.04, "Mandatory Tail Hedge"),
         ]
     elif "Iron Condor" in strategy_name:
-        k_sp = _round_strike(spot - (1.05 + event_cushion) * exp_move, step)
-        k_sc = _round_strike(spot + (1.05 + event_cushion) * exp_move, step)
-        if oi_info["put_wall"] and oi_info["put_wall"] < spot:
-            k_sp = min(k_sp, float(oi_info["put_wall"]))
-        if oi_info["call_wall"] and oi_info["call_wall"] > spot:
-            k_sc = max(k_sc, float(oi_info["call_wall"]))
-        legs = [
-            {"Leg": "Short Put (Credit)", "Kind": "PE", "Side": "SELL", "Strike": k_sp, "Prem": _px(k_sp, "PE", 1.06), "Role": "Put Credit Wall"},
-            {"Leg": "Long Hedge Put", "Kind": "PE", "Side": "BUY", "Strike": k_sp - wing, "Prem": _px(k_sp - wing, "PE", 1.14), "Role": "Mandatory Put Wing"},
-            {"Leg": "Short Call (Credit)", "Kind": "CE", "Side": "SELL", "Strike": k_sc, "Prem": _px(k_sc, "CE", 0.98), "Role": "Call Credit Wall"},
-            {"Leg": "Long Hedge Call", "Kind": "CE", "Side": "BUY", "Strike": k_sc + wing, "Prem": _px(k_sc + wing, "CE", 1.05), "Role": "Mandatory Call Wing"},
+        k_sp = _bound_oi_put(_round_strike(spot - (1.05 + event_cushion) * exp_move, step))
+        k_sc = _bound_oi_call(_round_strike(spot + (1.05 + event_cushion) * exp_move, step))
+        leg_specs = [
+            ("Short Put (Credit)", "PE", "SELL", k_sp, 1.06, "Put Credit Wall"),
+            ("Long Hedge Put", "PE", "BUY", k_sp - wing, 1.14, "Mandatory Put Wing"),
+            ("Short Call (Credit)", "CE", "SELL", k_sc, 0.98, "Call Credit Wall"),
+            ("Long Hedge Call", "CE", "BUY", k_sc + wing, 1.05, "Mandatory Call Wing"),
         ]
+
+    # Fetch any missing outer hedge wing legs directly from Angel so ALL legs use live bid/ask/LTP
+    if angel_exp and leg_specs:
+        missing = [(k, kd) for _, kd, _, k, _, _ in leg_specs if (float(k), kd) not in strike_quotes]
+        if missing:
+            strike_quotes.update(fetch_angel_specific_option_legs(symbol, angel_exp, missing))
+
+    legs = [
+        {"Leg": lbl, "Kind": kd, "Side": sd, "Strike": k, "Prem": _px(k, kd, iv_m), "Role": role}
+        for lbl, kd, sd, k, iv_m, role in leg_specs
+    ]
 
     net_credit_pts = sum(lg["Prem"] if lg["Side"] == "SELL" else -lg["Prem"] for lg in legs)
     net_credit_inr = round(net_credit_pts * lot_size, 2)
     max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2) if legs else 0.0
-    sl_trigger_inr = round(1.6 * net_credit_inr, 2) if legs else 0.0
+    sl_trigger_inr = round(min(1.6 * net_credit_inr, max_loss_inr), 2) if legs else 0.0
 
     brk_tot, stt_tot, exch_tot, sebi_tot, stamp_tot, gst_tot, slip_tot = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for lg in legs:
@@ -420,6 +465,7 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         "strategy": strategy_name,
         "dte": dte,
         "trading_dte": trading_dte,
+        "chain_expiry": angel_exp or (ist_today() + timedelta(days=int(dte))).strftime("%Y-%m-%d"),
         "event_risk": ev_risk,
         "exp_move_pts": round(exp_move, 1),
         "exp_low": exp_lo,
@@ -437,10 +483,10 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         },
         "oi_walls": oi_info,
         "verifier": {
-            "mode": fyers_oi.get("mode", "FALLBACK"),
-            "reason": fyers_oi.get("reason", "VPVR + VIX Proxy"),
-            "verified_at": fyers_oi.get("verified_at", ""),
-            "quota": fyers_oi.get("quota", {"used_today": 0, "daily_cap": 4500, "rpm_cap": 38}),
+            "mode": chain_res.get("mode", "FALLBACK"),
+            "reason": chain_res.get("reason", "VPVR + VIX Proxy"),
+            "verified_at": chain_res.get("verified_at", ""),
+            "quota": chain_res.get("quota", {"used_today": 0, "daily_cap": 4500, "rpm_cap": 38}),
         },
         "legs": legs,
         "net_credit_pts": round(net_credit_pts, 2),
@@ -552,6 +598,16 @@ def evaluate_open_option_positions(auto_close: bool = True) -> dict:
     if isinstance(raw, pd.Series):
         raw = raw.to_frame(name=tickers[0])
     vix_now = float(raw["^INDIAVIX"].dropna().iloc[-1]) if "^INDIAVIX" in raw.columns and not raw["^INDIAVIX"].dropna().empty else 14.0
+    angel_qmap = {}
+    if is_angel_configured():
+        try:
+            aq = fetch_angel_nse_quotes([yf_map[s] for s in syms] + ["^INDIAVIX"])
+            if aq.get("ok"):
+                angel_qmap = aq["quotes"]
+                if "^INDIAVIX" in angel_qmap and angel_qmap["^INDIAVIX"]["ltp"] > 0:
+                    vix_now = float(angel_qmap["^INDIAVIX"]["ltp"])
+        except Exception:
+            pass
 
     today_d = ist_today()
     open_mtm_rows = []
@@ -561,7 +617,7 @@ def evaluate_open_option_positions(auto_close: bool = True) -> dict:
     for idx, r in df[open_mask].iterrows():
         sym = str(r["Underlying"])
         tkr = yf_map[sym]
-        spot = float(raw[tkr].dropna().iloc[-1]) if tkr in raw.columns and not raw[tkr].dropna().empty else None
+        spot = float(angel_qmap[tkr]["ltp"]) if (tkr in angel_qmap and angel_qmap[tkr]["ltp"] > 0) else (float(raw[tkr].dropna().iloc[-1]) if tkr in raw.columns and not raw[tkr].dropna().empty else None)
         if spot is None:
             continue
         legs = _decode_legs(r["Legs_Summary"])

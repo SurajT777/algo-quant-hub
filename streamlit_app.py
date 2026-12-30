@@ -21,8 +21,15 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.angel_connector import (
+    fetch_angel_nse_quotes,
+    is_angel_configured,
+    is_telegram_configured,
+    prepare_angel_cnc_orders,
+    send_telegram_alert,
+)
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
-from backtests.nse_calendar import next_month_rebalance_info
+from backtests.nse_calendar import ist_now, is_nse_trading_day, next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
     POPULAR_STOCK_OPTIONS,
@@ -507,6 +514,24 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
         day_chg_pct = ((ltp / prev_close) - 1.0) * 100.0 if prev_close > 0 else 0.0
         out[sym] = (as_of, ltp, prev_close, ema200, day_chg_pct)
 
+    # Overlay zero-lag Angel One SmartAPI live LTP/prev_close when configured
+    if is_angel_configured():
+        try:
+            aq = fetch_angel_nse_quotes(all_syms)
+            if aq.get("ok"):
+                qmap = aq["quotes"]
+                ft = aq.get("feed_time") or ist_now().strftime("%d-%b %H:%M")
+                feed_note = f"Angel Live ({ft[:17]})"
+                today_s = ist_now().strftime("%Y-%m-%d") if is_nse_trading_day(ist_now().date()) else as_of
+                for sym, qv in qmap.items():
+                    if sym in out and qv["ltp"] > 0:
+                        ltp_a = float(qv["ltp"])
+                        prev_a = float(qv.get("prev_close") or out[sym][2] or ltp_a)
+                        chg_a = ((ltp_a / prev_a) - 1.0) * 100.0 if prev_a > 0 else 0.0
+                        out[sym] = (today_s, ltp_a, prev_a, out[sym][3], chg_a)
+        except Exception:
+            pass
+
     return out, feed_note
 
 
@@ -624,9 +649,10 @@ def _render_options_desk(pools: dict[str, float]) -> None:
     settle_pill = "pill-g" if op["is_index"] else "pill-a"
     free_opt_margin = max(0.0, opt_cap - op["est_margin_inr"])
     vf = op.get("verifier", {})
-    vf_ok = vf.get("mode") == "FYERS_LIVE"
+    vf_ok = vf.get("mode") in ("ANGEL_LIVE", "FYERS_LIVE")
     vf_pill = "pill-g" if vf_ok else "pill-a"
     vf_q = vf.get("quota", {})
+    vf_chip = f' · Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)}' if vf.get("mode") == "FYERS_LIVE" else f' · {esc(vf.get("verified_at", ""))}'
     ev = op.get("event_risk", {})
     ev_lvl = ev.get("level", "CLEAR")
     ev_pill = "pill-r" if ev_lvl == "HIGH_BLOCK" else ("pill-a" if ev_lvl in ("ELEVATED_CAUTION", "HOLIDAY_BRIDGE") else "pill-g")
@@ -641,7 +667,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
         f'<span class="aq-chip">Regime: <span class="pill {reg_pill}">{esc(op["regime"])}</span></span>'
         f'<span class="aq-chip">Setup: <strong>{esc(op["strategy"])}</strong> · <span class="pill pill-g">0% NAKED</span></span>'
         f'<span class="aq-chip">Event Guard: <span class="pill {ev_pill}">{esc(ev_lvl)}</span> · Trading DTE <strong>{tdte}d</strong> ({op["dte"]}d Cal)</span>'
-        f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span> · Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)}</span>'
+        f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span>{vf_chip}</span>'
         f'</div>'
     )
 
@@ -988,16 +1014,18 @@ def render_dashboard_body(theme_choice: str) -> None:
                         "-> 3:40–3:45 PM official CAS Closing Price match -> 3:50–4:00 PM Post-Close session. "
                         "Auto Cloud Guardian month-end par 3:45+ PM IST ke baad khud chalega, ya aap niche PIN dalkar manually run kar sakte hain."
                     )
-                    rc1, rc2, rc3 = st.columns([1.4, 1.4, 1.4], gap="small")
+                    rc1, rc2, rc3, rc4 = st.columns([1.2, 1.2, 1.2, 1.2], gap="small")
                     with rc1:
-                        if st.button("👁️ Preview What Changes", key="btn_preview_reb", use_container_width=True):
+                        if st.button("👁️ Preview Basket", key="btn_preview_reb", use_container_width=True):
                             with st.spinner("Scanning FPI 150 Top-8..."):
                                 st.session_state["aq_reb_preview"] = preview_rebalance()
                     with rc2:
-                        pin_in = st.text_input("Safety Lock PIN", type="password", placeholder="Enter PIN (default 5180)", key="inp_reb_pin", label_visibility="collapsed")
+                        ord_win = st.selectbox("Window", ["3:25 Market", "3:31 CAS Limit", "3:50 Post-Close"], key="sel_ord_win", label_visibility="collapsed")
                     with rc3:
+                        pin_in = st.text_input("Safety Lock PIN", type="password", placeholder="PIN (default 5180)", key="inp_reb_pin", label_visibility="collapsed")
+                    with rc4:
                         expected_pin = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
-                        if st.button("⚡ Execute Rebalance Now", key="btn_exec_reb", use_container_width=True):
+                        if st.button("⚡ Execute Paper Rebalance", key="btn_exec_reb", use_container_width=True):
                             if pin_in.strip() != expected_pin:
                                 st.error("Wrong Safety Lock PIN! Unintentional rebalance blocked.")
                             else:
@@ -1007,19 +1035,36 @@ def render_dashboard_body(theme_choice: str) -> None:
                                         st.warning(f"Already rebalanced for {r_exec['rebalance_date']}.")
                                     else:
                                         st.session_state.pop("aq_reb_preview", None)
+                                        if is_telegram_configured():
+                                            send_telegram_alert(f"🔄 Manual Rebalance Done ({r_exec['rebalance_date']}): Sold {r_exec['sold']} | Bought {r_exec['bought']}")
                                         st.success(f"Rebalanced ({r_exec['rebalance_date']}) | Sold: {r_exec['sold']} | Bought: {r_exec['bought']} | Sync: {r_exec.get('sync', {}).get('status', 'LOCAL')}")
                                         st.rerun()
+
+                    tc1, tc2 = st.columns([1.4, 2.6], gap="small")
+                    with tc1:
+                        if st.button("📲 Test Telegram Alert", key="btn_tg_test", disabled=not is_telegram_configured(), use_container_width=True):
+                            tg_res = send_telegram_alert(f"✅ Algo Quant Terminal Alert Active ({ist_now().strftime('%d-%b %H:%M IST')}) — Angel: {'ON' if is_angel_configured() else 'OFF'}")
+                            st.success("Telegram sent!") if tg_res.get("ok") else st.error(tg_res.get("reason"))
+                    with tc2:
+                        st.caption(
+                            f"Angel SmartAPI: {'CONNECTED ✅' if is_angel_configured() else 'NOT SET'} · "
+                            f"Telegram Bot: {'CONNECTED ✅' if is_telegram_configured() else 'NOT SET'} · "
+                            f"Real-Money Orders: {'ARMED' if get_runtime_secrets().get('ENABLE_LIVE_ORDERS')=='YES' else 'SAFETY LOCKED (Dry-Run)'}"
+                        )
 
                     pv = st.session_state.get("aq_reb_preview")
                     if pv:
                         b_lines = " | ".join(f"{b['Side']} {b['Symbol']} x{b['Est_Qty']} @ ₹{b['Est_Px']:,.2f}" for b in pv.get("basket", [])) or "Zero orders (portfolio already aligned)"
+                        w_mode = "CAS_LIMIT_336" if "3:31" in ord_win else ("POSTCLOSE_350" if "3:50" in ord_win else "MARKET_325")
+                        tk_res = prepare_angel_cnc_orders(pv.get("basket", []), mode=w_mode, pin_ok=(pin_in.strip() == expected_pin), live_confirm=False) if is_angel_configured() else None
+                        cas_note = f" | Angel CNC Tickets Ready: {len(tk_res['tickets'])} ({tk_res['mode']})" if tk_res else ""
                         st.info(
                             f"**Dry-Run Preview ({pv['as_of']} · {pv['regime']})**\n\n"
                             f"- **Keep (No Churn):** {', '.join(pv['keep']) or 'None'}\n"
                             f"- **SELL (Exit):** {', '.join(pv['sell']) or 'None'}\n"
                             f"- **BUY (Enter):** {', '.join(pv['buy']) or 'None'}\n"
                             f"- **Swept Idle Cash Re-investable:** ₹{pv['freed_idle_inr']:,.2f}\n"
-                            f"- **Broker Execution Basket (3:25 Market / 3:31 CAS):** {b_lines}"
+                            f"- **Broker Basket ({ord_win}):** {b_lines}{cas_note}"
                         )
             elif s_i == 1:
                 scards = []

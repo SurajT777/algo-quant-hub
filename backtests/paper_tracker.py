@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtests.angel_connector import fetch_angel_nse_quotes, is_angel_configured
 from backtests.cloud_state import save_repo_files_batch
 from backtests.multi_index_brutal_audit import INDEX_URLS, ensure_total_market_parquet, fetch_index_meta
 from backtests.nse_calendar import ist_now, ist_today, is_nse_trading_day, next_month_rebalance_info
@@ -313,6 +314,20 @@ def fetch_latest_closes(symbols: list[str]) -> dict[str, tuple[str, float, float
         ema200 = float(ser.ewm(span=200, adjust=False).mean().iloc[-1])
         out[sym] = (ser.index[-1].strftime("%Y-%m-%d"), ltp, ema200)
     out["^NSEI"] = (as_of, out["^NSEI"][1], out["^NSEI"][2])
+
+    # Overlay live Angel One LTP on trading days after 09:15 IST so NSE cash/NIFTY never lags Yahoo
+    now_ist = ist_now()
+    if is_angel_configured() and is_nse_trading_day(now_ist.date()) and (now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute >= 15)):
+        try:
+            aq = fetch_angel_nse_quotes(symbols + ["^NSEI", "^INDIAVIX"])
+            if aq.get("ok"):
+                qmap = aq["quotes"]
+                today_s = now_ist.strftime("%Y-%m-%d")
+                for sym, qv in qmap.items():
+                    if sym in out and qv["ltp"] > 0:
+                        out[sym] = (today_s, float(qv["ltp"]), out[sym][2])
+        except Exception:
+            pass
     return out
 
 
