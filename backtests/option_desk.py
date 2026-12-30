@@ -557,19 +557,34 @@ def execute_option_paper_trade(plan: dict, opt_pool_inr: float = 400_000.0) -> d
         "Entry_Costs_INR": float(plan["entry_costs_inr"]),
         "Status": "OPEN",
         "Realized_PnL_INR": 0.0,
-        "Notes": f"SL_1.6x_INR={plan['sl_trigger_inr']:.2f} | TradDTE={plan.get('trading_dte', plan['dte'])}",
+        "Notes": f"SL_1.6x_INR={plan['sl_trigger_inr']:.2f} | TradDTE={plan.get('trading_dte', plan['dte'])} | ChainExp={plan.get('chain_expiry', '')}",
     }
     df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
     sync = save_repo_file("backtests/option_paper_ledger.csv", df.to_csv(index=False), f"Log hedged paper option trade {tid} ({plan['symbol']})")
     return {"ok": True, "trade_id": tid, "sync": sync}
 
 
-def _calc_spread_mtm_inr(legs: list[dict], spot: float, rem_t_yr: float, vix_now: float, lot_size: int, credit_inr: float, entry_cost: float, is_expiry: bool) -> tuple[float, float, float]:
+def _calc_spread_mtm_inr(
+    legs: list[dict],
+    spot: float,
+    rem_t_yr: float,
+    vix_now: float,
+    lot_size: int,
+    credit_inr: float,
+    entry_cost: float,
+    is_expiry: bool,
+    live_leg_quotes: dict[tuple[float, str], dict] | None = None,
+) -> tuple[float, float, float]:
     iv_d = min(0.65, max(0.095, (vix_now / 100.0) * 1.08))
     cur_val_pts = 0.0
     exit_cost = 0.0
+    qmap = live_leg_quotes or {}
     for lg in legs:
-        p_now = bs_price(spot, lg["Strike"], 0.0 if is_expiry else rem_t_yr, iv_d, lg["Kind"])
+        lq = qmap.get((float(lg["Strike"]), lg["Kind"]))
+        if (not is_expiry) and lq and float(lq.get("ltp", 0.0)) > 0:
+            p_now = float(lq["ltp"])
+        else:
+            p_now = bs_price(spot, lg["Strike"], 0.0 if is_expiry else rem_t_yr, iv_d, lg["Kind"])
         cur_val_pts += p_now if lg["Side"] == "SELL" else -p_now
         opp_side = "buy" if lg["Side"] == "SELL" else "sell"
         if (not is_expiry) or p_now > 0.5:
@@ -580,7 +595,7 @@ def _calc_spread_mtm_inr(legs: list[dict], spot: float, rem_t_yr: float, vix_now
 
 
 def evaluate_open_option_positions(auto_close: bool = True) -> dict:
-    """Re-price OPEN hedged option positions, check SL 1.6x & Expiry, and persist updates."""
+    """Re-price OPEN hedged option positions (Angel Live Option LTP first, BS fallback), check SL 1.6x & Expiry."""
     if not OPT_LEDGER_CSV.exists():
         return {"open_rows": [], "closed_now": [], "sync": None}
     df = pd.read_csv(OPT_LEDGER_CSV)
@@ -599,7 +614,8 @@ def evaluate_open_option_positions(auto_close: bool = True) -> dict:
         raw = raw.to_frame(name=tickers[0])
     vix_now = float(raw["^INDIAVIX"].dropna().iloc[-1]) if "^INDIAVIX" in raw.columns and not raw["^INDIAVIX"].dropna().empty else 14.0
     angel_qmap = {}
-    if is_angel_configured():
+    angel_live = is_angel_configured()
+    if angel_live:
         try:
             aq = fetch_angel_nse_quotes([yf_map[s] for s in syms] + ["^INDIAVIX"])
             if aq.get("ok"):
@@ -630,7 +646,13 @@ def evaluate_open_option_positions(auto_close: bool = True) -> dict:
         rem_trd = count_trading_days_between(today_d, exp_d)
         rem_t = max(1e-6, rem_trd / 252.0)
 
-        gross_mtm, ex_cost, net_mtm = _calc_spread_mtm_inr(legs, spot, rem_t, vix_now, lot_sz, cred_inr, ent_cost, is_exp)
+        chain_exp = ""
+        notes_str = str(r.get("Notes", ""))
+        if "ChainExp=" in notes_str:
+            chain_exp = notes_str.split("ChainExp=", 1)[1].split("|")[0].strip()[:10]
+        live_legs = fetch_angel_specific_option_legs(sym, chain_exp or exp_d.strftime("%Y-%m-%d"), [(lg["Strike"], lg["Kind"]) for lg in legs]) if (angel_live and not is_exp) else {}
+
+        gross_mtm, ex_cost, net_mtm = _calc_spread_mtm_inr(legs, spot, rem_t, vix_now, lot_sz, cred_inr, ent_cost, is_exp, live_leg_quotes=live_legs)
         sl_lim = -1.6 * cred_inr
 
         if auto_close and (is_exp or gross_mtm <= sl_lim):

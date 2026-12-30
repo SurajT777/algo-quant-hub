@@ -712,6 +712,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
                 if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK"), key="btn_log_opt_paper", use_container_width=True):
                     res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
                     if res_ex["ok"]:
+                        st.cache_data.clear()
                         st.success(f"Logged {res_ex['trade_id']} ({res_ex['sync']['status']})")
                         st.rerun()
                     else:
@@ -777,6 +778,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
                 if st.button("Square Off Selected Trade", key="btn_sq_opt", use_container_width=True):
                     r_sq = close_option_paper_trade(sel_tid)
                     if r_sq["ok"]:
+                        st.cache_data.clear()
                         st.success(f"Closed {sel_tid} | Realized {r_sq['realized_inr']:+,.2f} ({r_sq['sync']['status']})")
                         st.rerun()
 
@@ -1008,11 +1010,11 @@ def render_dashboard_body(theme_choice: str) -> None:
             s_i = sub_opts.index(s_lbl)
             if s_i == 0:
                 _render_positions_table(holdings)
-                with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=False):
+                with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=(days_left == 0)):
                     st.caption(
-                        "Client-Audit Live Timing: Normal NSE market closes at 3:30 PM -> Orders execute inside LIVE market hours "
-                        "(3:25–3:29 PM IST, before closing bell) with exact live Angel IST fill timestamps (no post-market hindsight!). "
-                        "Cloud Guardian auto-runs 15:25+ IST (free GitHub cron may queue 15–45m, ya aap PIN dalkar exact 3:26 PM par yahan se execute kar sakte hain)."
+                        f"Now: {ist_now().strftime('%d-%b %H:%M IST')} | Client-Audit Live Timing: NSE closes at 3:30 PM -> Orders execute inside LIVE market hours "
+                        "(3:25–3:29 PM IST, before closing bell) with exact live Angel IST fill timestamps. "
+                        "Windows Guardian auto-runs 15:25:10 IST + Cloud Guardian backup runs 15:28+ IST (ya aap PIN dalkar yahan se 1-click execute kar sakte hain)."
                     )
                     rc1, rc2, rc3, rc4 = st.columns([1.2, 1.2, 1.2, 1.2], gap="small")
                     with rc1:
@@ -1030,11 +1032,12 @@ def render_dashboard_body(theme_choice: str) -> None:
                                 st.error("Wrong Safety Lock PIN! Unintentional rebalance blocked.")
                             else:
                                 with st.spinner("Executing FPI 150 rebalance + GitHub sync..."):
-                                    r_exec = rebalance_portfolio(sync_github=True, force=False)
+                                    r_exec = rebalance_portfolio(sync_github=True, force=False, require_date=(rebal_dt if days_left == 0 else None))
                                     if r_exec.get("skipped"):
-                                        st.warning(f"Already rebalanced for {r_exec['rebalance_date']}.")
+                                        st.warning(r_exec.get("reason") or f"Already rebalanced for {r_exec['rebalance_date']}.")
                                     else:
                                         st.session_state.pop("aq_reb_preview", None)
+                                        st.cache_data.clear()
                                         if is_telegram_configured():
                                             send_telegram_alert(f"🔄 Manual Rebalance Done ({r_exec['rebalance_date']}): Sold {r_exec['sold']} | Bought {r_exec['bought']}")
                                         st.success(f"Rebalanced ({r_exec['rebalance_date']}) | Sold: {r_exec['sold']} | Bought: {r_exec['bought']} | Sync: {r_exec.get('sync', {}).get('status', 'LOCAL')}")

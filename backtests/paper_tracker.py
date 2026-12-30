@@ -229,7 +229,12 @@ def _append_orders(new_orders: list[dict]) -> None:
         return
     if ORDER_BOOK_CSV.exists():
         ob = pd.read_csv(ORDER_BOOK_CSV)
-        next_num = len(ob) + 1
+        max_id = 0
+        if "Order_ID" in ob.columns and not ob.empty:
+            for oid in ob["Order_ID"].astype(str):
+                if oid.startswith("ORD-") and oid[4:].isdigit():
+                    max_id = max(max_id, int(oid[4:]))
+        next_num = max(len(ob), max_id) + 1
     else:
         ob = pd.DataFrame()
         next_num = 1
@@ -422,6 +427,8 @@ def get_mtm_snapshot() -> dict:
     for _, r in open_df.iterrows():
         sym = r["Symbol"]
         _, cur_px, ema200 = prices[sym]
+        if math.isnan(cur_px) or cur_px <= 0:
+            cur_px = float(r["Entry_Price"])
         qty = int(r["Qty"])
         idle = float(r["Idle_Cash_INR"])
         stock_val = qty * cur_px
@@ -657,8 +664,19 @@ def rebalance_portfolio(sync_github: bool = False, force: bool = False, require_
     # 2. Allocate cash pool across new entrants (equal target slot from total NAV)
     kept_syms = {r["Symbol"] for r in kept_rows}
     new_entrants = [r for _, r in buys.iterrows() if r["Symbol"] not in kept_syms] if not buys.empty else []
+    sig_close_map = dict(zip(sig_df["Symbol"], sig_df["Close"])) if not sig_df.empty else {}
 
-    kept_stock_val = sum(int(r["Qty"]) * prices[r["Symbol"]][1] + float(r["Idle_Cash_INR"]) for r in kept_rows)
+    def _safe_rebal_px(sym_name: str, fallback_val: float = 0.0) -> float:
+        px_v = float(prices.get(sym_name, (rebal_dt, float("nan"), 0.0))[1])
+        if math.isnan(px_v) or px_v <= 0:
+            sig_v = float(sig_close_map.get(sym_name, float("nan")))
+            px_v = sig_v if (not math.isnan(sig_v) and sig_v > 0) else fallback_val
+        return px_v
+
+    kept_stock_val = sum(
+        int(r["Qty"]) * _safe_rebal_px(r["Symbol"], float(r["Entry_Price"])) + float(r["Idle_Cash_INR"])
+        for r in kept_rows
+    )
     total_nav = cash_pool + kept_stock_val
 
     if info["regime"] == "RISK-OFF" or not target_syms:
@@ -674,9 +692,13 @@ def rebalance_portfolio(sync_github: bool = False, force: bool = False, require_
                 sym = r["Symbol"]
                 ind = r.get("Industry", "Unknown")
                 sc = float(r.get("RiskAdj_Score", 0.0))
-                px = prices[sym][1]
+                px = _safe_rebal_px(sym, float(r.get("Close", 0.0)))
+                if px <= 0:
+                    continue
                 buy_reason = f"FPI 150 | Leading ({ind}) | Score {sc:.2f} | Close > EMA200 & Max 2/Sec"
                 row, idle_left = _buy_whole_shares(sym, ind, rebal_dt, px, per_new_cap, reason=buy_reason)
+                if row["Qty"] <= 0:
+                    continue
                 spent = row["Qty"] * px + row["Entry_Charges_INR"]
                 avail_cash -= spent
                 row["Slot_Alloc_INR"] = round(spent, 2)

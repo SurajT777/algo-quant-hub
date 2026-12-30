@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtests.angel_connector import is_telegram_configured, send_telegram_alert
+from backtests.angel_connector import is_angel_configured, is_telegram_configured, send_telegram_alert
 from backtests.nse_calendar import ist_now, ist_today, next_month_rebalance_info, sync_nse_holidays_from_live
 from backtests.option_desk import evaluate_open_option_positions
 from backtests.paper_tracker import _load_meta, _save_meta, get_mtm_snapshot, preview_rebalance, rebalance_portfolio
@@ -28,6 +28,7 @@ def main() -> None:
     now_ist = ist_now()
     today_str = ist_today().strftime("%Y-%m-%d")
     print(f"=== CLOUD GUARDIAN START ({now_ist.strftime('%Y-%m-%d %H:%M IST')}) ===")
+    print(f"0. Secrets Check: Angel={'ON' if is_angel_configured() else 'OFF'} | Telegram={'ON' if is_telegram_configured() else 'OFF'}")
 
     hol_sync = sync_nse_holidays_from_live()
     print("1. NSE Holiday Sync:", hol_sync)

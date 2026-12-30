@@ -150,7 +150,7 @@ def get_angel_jwt(force: bool = False) -> tuple[str | None, str]:
             return None, f"Angel login error: {type(exc).__name__}"
 
 
-def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries: int = 1) -> dict:
+def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries: int = 2) -> dict:
     global _LAST_QUOTE_TS
     sec = get_runtime_secrets()
     api_key = (sec.get("ANGEL_API_KEY") or "").strip()
@@ -160,7 +160,7 @@ def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries:
 
     for attempt in range(retries + 1):
         with _QUOTE_LOCK:
-            wait_s = 0.38 - (time.monotonic() - _LAST_QUOTE_TS)
+            wait_s = 0.55 - (time.monotonic() - _LAST_QUOTE_TS)
             if wait_s > 0:
                 time.sleep(wait_s)
             _LAST_QUOTE_TS = time.monotonic()
@@ -172,7 +172,7 @@ def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries:
                 headers=_angel_headers(api_key, jwt),
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=12) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "ignore"))
             if payload.get("status") and isinstance(payload.get("data"), dict):
                 return {"ok": True, "fetched": payload["data"].get("fetched", []), "unfetched": payload["data"].get("unfetched", [])}
@@ -183,17 +183,23 @@ def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries:
                 jwt, _ = get_angel_jwt(force=True)
                 if jwt:
                     continue
+            if attempt < retries and any(w in msg_low for w in ("limit", "exceed", "busy", "timeout")):
+                time.sleep(1.1 * (attempt + 1))
+                continue
             return {"ok": False, "reason": f"Angel quote error ({err_cd}): {payload.get('message', '')}"}
         except urllib.error.HTTPError as he:
             if he.code in (401, 403) and attempt < retries:
                 jwt, _ = get_angel_jwt(force=True)
                 if jwt:
                     continue
-            if he.code == 429 and attempt < retries:
-                time.sleep(1.5)
+            if he.code in (429, 500, 502, 503, 504) and attempt < retries:
+                time.sleep(1.2 * (attempt + 1))
                 continue
             return {"ok": False, "reason": f"Angel HTTP {he.code}"}
         except Exception as exc:
+            if attempt < retries:
+                time.sleep(1.1 * (attempt + 1))
+                continue
             return {"ok": False, "reason": f"Angel Quote {type(exc).__name__}"}
     return {"ok": False, "reason": "Angel Quote failed"}
 
@@ -280,7 +286,9 @@ def fetch_angel_nse_quotes(symbols: list[str]) -> dict:
     tok_to_sym: dict[tuple[str, str], str] = {}
     exch_tokens: dict[str, list[str]] = {}
 
-    for s in symbols:
+    # Prioritize index tokens first so ^NSEI / ^INDIAVIX land in chunk 1
+    ordered_syms = sorted(symbols, key=lambda x: (0 if x.strip() in ANGEL_INDEX_TOKENS else 1, x))
+    for s in ordered_syms:
         su = s.strip()
         if su in ANGEL_INDEX_TOKENS:
             exch, tok, _ = ANGEL_INDEX_TOKENS[su]
@@ -296,16 +304,18 @@ def fetch_angel_nse_quotes(symbols: list[str]) -> dict:
     if not exch_tokens:
         return {"ok": False, "quotes": {}, "reason": "No matching Angel tokens"}
 
-    # Split NSE/BSE batches safely to <= 45 tokens per request
+    # Split NSE/BSE batches safely to <= 45 tokens per request; keep partial quotes on warning
     quotes: dict[str, dict] = {}
     last_feed = ""
+    chunk_errors: list[str] = []
     for exch, toks in exch_tokens.items():
         uniq_toks = list(dict.fromkeys(toks))
         for i in range(0, len(uniq_toks), 45):
             chunk = uniq_toks[i:i + 45]
             res = _angel_quote_post("OHLC", {exch: chunk})
             if not res.get("ok"):
-                return {"ok": False, "quotes": quotes, "reason": res.get("reason", "Quote failed")}
+                chunk_errors.append(res.get("reason", "Quote chunk failed"))
+                continue
             for item in res["fetched"]:
                 tok = str(item.get("symbolToken", ""))
                 orig_sym = tok_to_sym.get((exch, tok))
@@ -325,7 +335,8 @@ def fetch_angel_nse_quotes(symbols: list[str]) -> dict:
                     "is_cas_enabled": bool(eq_meta.get("cas", False)),
                 }
 
-    return {"ok": bool(quotes), "quotes": quotes, "feed_time": last_feed, "reason": "Verified Angel One SmartAPI"}
+    reason_txt = "Verified Angel One SmartAPI" if not chunk_errors else f"Partial Angel ({len(quotes)} quotes; {chunk_errors[0]})"
+    return {"ok": bool(quotes), "quotes": quotes, "feed_time": last_feed, "reason": reason_txt}
 
 
 def fetch_angel_option_chain_safe(symbol: str, spot: float, dte: int = 5, strikecount: int = 11) -> dict:

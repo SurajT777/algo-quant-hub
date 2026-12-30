@@ -65,10 +65,11 @@ if (-not $netOk) {
 
 # 2. Pull latest cloud state first so local repo never lags behind Cloud Guardian
 if ($netOk) {
-    $pullOut = & git pull --rebase --autostash origin main 2>&1
-    Write-Log ("git pre-pull (exit=$LASTEXITCODE): " + (($pullOut | Out-String).Trim() -replace "\r?\n", " | "))
-    if ($LASTEXITCODE -ne 0) {
-        & git rebase --abort 2>$null | Out-Null
+    $pullOut = cmd /c "git pull --rebase --autostash origin main 2>&1"
+    $pullExit = $LASTEXITCODE
+    Write-Log ("git pre-pull (exit=$pullExit): " + (($pullOut | Out-String).Trim() -replace "\r?\n", " | "))
+    if ($pullExit -ne 0) {
+        cmd /c "git rebase --abort 2>nul" | Out-Null
         Write-Log "Pre-pull rebase hit conflict; aborted cleanly to preserve local repo."
     }
 }
@@ -88,9 +89,9 @@ if (-not (Test-Path $PythonExe)) {
 }
 
 # 4. Run Cloud Guardian (Holiday sync + Options SL/Expiry + NAV MTM + Pre-Close Alert + 15:25+ Rebalance)
-$pyOut = & $PythonExe "backtests\cloud_guardian.py" "--rebalance-on-due" 2>&1
+$pyOut = & $PythonExe "backtests\cloud_guardian.py" "--rebalance-on-due" 2>&1 | ForEach-Object { "$_" }
 $pyExit = $LASTEXITCODE
-foreach ($ln in ($pyOut -split "\r?\n")) {
+foreach ($ln in $pyOut) {
     if ($ln.Trim()) {
         Write-Log "PY: $($ln.Trim())"
     }
@@ -114,38 +115,38 @@ $TrackedDataFiles = @(
 
 foreach ($f in $TrackedDataFiles) {
     if (Test-Path (Join-Path $RepoRoot $f)) {
-        & git add $f 2>$null | Out-Null
+        cmd /c "git add `"$f`" 2>nul" | Out-Null
     }
 }
 
-& git diff --cached --quiet
+cmd /c "git diff --cached --quiet"
 if ($LASTEXITCODE -eq 0) {
     Write-Log "No ledger or metadata changes to commit. Done."
     exit 0
 }
 
-$stagedList = (& git diff --cached --name-only 2>$null) -join ", "
+$stagedList = (cmd /c "git diff --cached --name-only 2>nul") -join ", "
 $commitMsg = "chore: Windows Live Guardian sync"
 if ($stagedList -match "order_book\.csv|paper_ledger\.csv") {
     $commitMsg = "chore: LIVE Windows FPI 150 rebalance & ledger sync"
 }
 
-$commitOut = & git commit -m $commitMsg 2>&1
+$commitOut = cmd /c "git commit -m `"$commitMsg`" 2>&1"
 Write-Log ("git commit (exit=$LASTEXITCODE): " + (($commitOut | Out-String).Trim() -replace "\r?\n", " | "))
 
 # 6. Push to origin/main with up to 3 rebase+push retries so Streamlit Cloud updates immediately
 $pushed = $false
 for ($attempt = 1; $attempt -le 3; $attempt++) {
-    $pushOut = & git push origin main 2>&1
+    $pushOut = cmd /c "git push origin main 2>&1"
     if ($LASTEXITCODE -eq 0) {
         Write-Log "git push origin main SUCCESS (attempt $attempt)."
         $pushed = $true
         break
     }
     Write-Log ("git push retry $attempt failed: " + (($pushOut | Out-String).Trim() -replace "\r?\n", " | "))
-    & git pull --rebase origin main 2>&1 | Out-Null
+    cmd /c "git pull --rebase origin main 2>&1" | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        & git rebase --abort 2>$null | Out-Null
+        cmd /c "git rebase --abort 2>nul" | Out-Null
     }
     Start-Sleep -Seconds 3
 }
