@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 from backtests.angel_connector import fetch_angel_nse_quotes, is_angel_configured
 from backtests.cloud_state import save_repo_files_batch
 from backtests.multi_index_brutal_audit import INDEX_URLS, ensure_total_market_parquet, fetch_index_meta
-from backtests.nse_calendar import ist_now, ist_today, is_nse_trading_day, next_month_rebalance_info
+from backtests.nse_calendar import ist_now, ist_today, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
 from backtests.sector_calendar_rotation_audit import compute_sector_indices, save_sector_gated_signal_sheet
 from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
@@ -101,16 +101,7 @@ def _append_today_intraday_row(raw_df: pd.DataFrame, tickers: list[str]) -> pd.D
 
 def _angel_effective_session_date() -> date:
     """Latest active/completed NSE trading date reflected by Angel One LTP quotes."""
-    now_ist = ist_now()
-    d = now_ist.date()
-    if is_nse_trading_day(d) and (now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute >= 15)):
-        return d
-    probe = d - timedelta(days=1)
-    for _ in range(10):
-        if is_nse_trading_day(probe):
-            return probe
-        probe -= timedelta(days=1)
-    return d
+    return last_trading_day_as_of_now()
 
 
 def _overlay_angel_daily_bar(raw_df: pd.DataFrame, syms: list[str]) -> pd.DataFrame:
@@ -368,8 +359,8 @@ def fetch_latest_closes(symbols: list[str]) -> dict[str, tuple[str, float, float
     return out
 
 
-def _next_month_end_info(as_of_str: str) -> dict:
-    return next_month_rebalance_info(as_of_str)
+def _next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
+    return next_month_rebalance_info(as_of_str, last_rebalance_str=last_rebalance_str)
 
 
 def _update_nav_history(as_of: str, nav_inr: float, port_ret_pct: float, nifty_now: float, nifty_ret_pct: float, alpha_pct: float) -> list[dict]:
@@ -494,7 +485,7 @@ def get_mtm_snapshot() -> dict:
         "alpha_pct": round(alpha_pct, 2),
         "brent_usd": round(brent_now, 2) if not math.isnan(brent_now) else None,
         "india_vix": round(vix_now, 2) if not math.isnan(vix_now) else None,
-        "next_rebalance": _next_month_end_info(as_of),
+        "next_rebalance": _next_month_end_info(as_of, meta.get("last_rebalance_date")),
         "last_rebalance_date": meta.get("last_rebalance_date", "2026-12-24"),
         "regime": "RISK-ON" if nifty_now > nifty_ema200 else "RISK-OFF",
         "holdings": mtm_rows,

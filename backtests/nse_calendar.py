@@ -157,15 +157,38 @@ def get_last_trading_day(year: int, month: int) -> date:
     return me
 
 
-def next_month_rebalance_info(as_of_str: str | None = None) -> dict:
+def last_trading_day_as_of_now() -> date:
+    """Return today IST once 09:15 open passes on a trading day, else last closed NSE day."""
+    now_ist = ist_now()
+    d = now_ist.date()
+    hol = get_nse_holidays()
+    if is_nse_trading_day(d, hol) and (now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute >= 15)):
+        return d
+    probe = d - timedelta(days=1)
+    for _ in range(15):
+        if is_nse_trading_day(probe, hol):
+            return probe
+        probe -= timedelta(days=1)
+    return d
+
+
+def next_month_rebalance_info(as_of_str: str | None = None, last_rebalance_str: str | None = None) -> dict:
     """Return true NSE-holiday-aware Month-End rebalance date, days left, and session counts."""
     hol = get_nse_holidays()
     today_d = ist_today()
     cur = datetime.strptime(as_of_str, "%Y-%m-%d").date() if as_of_str else today_d
+    last_reb_d = None
+    if last_rebalance_str:
+        try:
+            last_reb_d = datetime.strptime(str(last_rebalance_str)[:10], "%Y-%m-%d").date()
+        except Exception:
+            last_reb_d = None
 
     target_y, target_m = cur.year, cur.month
     me = get_last_trading_day(target_y, target_m)
-    if cur >= me:
+    already_done_this_month = last_reb_d is not None and last_reb_d >= me
+    past_window = cur > me or (cur == me and last_reb_d is None and ist_now().hour >= 16)
+    if already_done_this_month or past_window:
         target_m += 1
         if target_m > 12:
             target_m = 1

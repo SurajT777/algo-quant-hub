@@ -29,7 +29,7 @@ from backtests.angel_connector import (
     send_telegram_alert,
 )
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
-from backtests.nse_calendar import ist_now, is_nse_trading_day, next_month_rebalance_info
+from backtests.nse_calendar import ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
     POPULAR_STOCK_OPTIONS,
@@ -522,7 +522,7 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
                 qmap = aq["quotes"]
                 ft = aq.get("feed_time") or ist_now().strftime("%d-%b %H:%M")
                 feed_note = f"Angel Live ({ft[:17]})"
-                today_s = ist_now().strftime("%Y-%m-%d") if is_nse_trading_day(ist_now().date()) else as_of
+                today_s = last_trading_day_as_of_now().strftime("%Y-%m-%d")
                 for sym, qv in qmap.items():
                     if sym in out and qv["ltp"] > 0:
                         ltp_a = float(qv["ltp"])
@@ -540,8 +540,8 @@ def cached_opt_plan(sym: str, dte_val: int) -> dict:
     return build_hedged_option_plan(sym, dte=dte_val)
 
 
-def next_month_end_info(as_of_str: str) -> dict:
-    return next_month_rebalance_info(as_of_str)
+def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
+    return next_month_rebalance_info(as_of_str, last_rebalance_str=last_rebalance_str)
 
 
 def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
@@ -821,16 +821,16 @@ def render_dashboard_body(theme_choice: str) -> None:
     fetch_syms = tuple(dict.fromkeys(open_df["Symbol"].tolist() + watch_syms))
     prices, feed_note = fetch_live_market(fetch_syms)
 
+    last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
     as_of, nifty_now, _, nifty_e200, nifty_day_pct = prices["^NSEI"]
     _, brent_now, _, _, _ = prices["BZ=F"]
     _, vix_now, _, _, _ = prices["^INDIAVIX"]
-    rebal_info = next_month_end_info(as_of)
+    rebal_info = next_month_end_info(as_of, last_rebal)
     rebal_dt = rebal_info["date"]
     days_left = rebal_info["days_left"]
     sessions_left = rebal_info["sessions_left"]
     month_sessions = rebal_info["month_sessions"]
 
-    last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
     nifty_entry = float(meta.get("nifty_entry", 25280.40))
     nifty_ret = ((nifty_now / nifty_entry) - 1.0) * 100.0
     unalloc_cash = float(meta.get("unallocated_cash_inr", 0.0))
