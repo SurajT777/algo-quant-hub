@@ -2,10 +2,10 @@ name: 24x7 Algo Quant Cloud Guardian
 
 on:
   schedule:
-    # Runs Mon-Fri 09:15-16:45 IST (incl. 15:25 IST live market close window)
+    # Runs Mon-Fri 09:15-16:45 IST (15:28 IST cloud backup after 15:25 Windows primary)
     - cron: "45 3 * * 1-5"
     - cron: "15,45 4-8 * * 1-5"
-    - cron: "15,40,55 9 * * 1-5"
+    - cron: "15,40,58 9 * * 1-5"
     - cron: "10,30 10 * * 1-5"
     - cron: "15 11 * * 1-5"
   workflow_dispatch:
@@ -46,6 +46,7 @@ jobs:
           FYERS_ACCESS_TOKEN: ${{ secrets.FYERS_ACCESS_TOKEN }}
           FYERS_TOTP_KEY: ${{ secrets.FYERS_TOTP_KEY }}
         run: |
+          git pull --rebase origin main || true
           if [ "${{ github.event.inputs.auto_rebalance_on_due }}" = "false" ]; then
             python backtests/cloud_guardian.py
           else
@@ -59,7 +60,11 @@ jobs:
           git add backtests/nse_holidays.json backtests/option_paper_ledger.csv backtests/nav_history.csv backtests/paper_ledger.csv backtests/order_book.csv backtests/trade_history.csv backtests/paper_meta.json backtests/live_signal_sheet.csv backtests/sector_heatmap.csv || true
           if ! git diff --cached --quiet; then
             git commit -m "chore: 24/7 Guardian SL/NAV/Rebalance auto-sync"
-            git pull --rebase origin main || true
+            if ! git pull --rebase origin main; then
+              echo "Upstream already pushed newer state; aborting rebase cleanly."
+              git rebase --abort || true
+              exit 0
+            fi
             git push
           else
             echo "No ledger or holiday changes to commit."
