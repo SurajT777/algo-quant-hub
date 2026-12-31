@@ -1,9 +1,9 @@
-Symbol,Industry,Entry_Date,Entry_Price,Slot_Alloc_INR,Entry_Charges_INR,Qty,Idle_Cash_INR,Status
-DIVISLAB,Healthcare,2026-12-24,12929.0,25000.0,19.22,1,12051.78,OPEN
-LAURUSLABS,Healthcare,2026-12-24,2916.0,25000.0,34.67,8,1637.33,OPEN
-ETERNAL,Consumer Services,2026-12-24,407.15,25000.0,36.91,61,126.94,OPEN
-SONACOMS,Automobile and Auto Components,2026-12-24,973.95,25000.0,36.19,25,615.06,OPEN
-COFORGE,Information Technology,2026-12-24,2180.0,25000.0,35.64,11,984.36,OPEN
-LENSKART,Consumer Services,2026-12-24,712.3,25000.0,37.05,35,32.45,OPEN
-DLF,Realty,2026-12-24,779.2,25000.0,37.06,32,28.54,OPEN
-TECHM,Information Technology,2026-12-24,890.7,25000.0,37.07,28,23.33,OPEN
+Symbol,Industry,Entry_Date,Entry_Price,Slot_Alloc_INR,Entry_Charges_INR,Qty,Idle_Cash_INR,Status,Entry_Reason
+DIVISLAB,Healthcare,2026-12-24,12929.0,12948.22,19.22,1,0.0,OPEN,
+LAURUSLABS,Healthcare,2026-12-24,2916.0,23362.67,34.67,8,0.0,OPEN,
+ETERNAL,Consumer Services,2026-12-24,407.15,24873.06,36.91,61,0.0,OPEN,
+SONACOMS,Automobile and Auto Components,2026-12-24,973.95,24384.94,36.19,25,0.0,OPEN,
+COFORGE,Information Technology,2026-12-24,2180.0,24015.64,35.64,11,0.0,OPEN,
+LENSKART,Consumer Services,2026-12-24,712.3,24967.55,37.05,35,0.0,OPEN,
+PERSISTENT,Information Technology,2026-12-31,6136.0,24580.48,36.48,4,0.0,OPEN,FPI 150 | Leading (Information Technology) | Score 1.44 | Close > EMA200 & Max 2/Sec
+KOTAKBANK,Financial Services,2026-12-31,521.7,25078.82,37.22,48,0.0,OPEN,FPI 150 | Leading (Financial Services) | Score 1.40 | Close > EMA200 & Max 2/Sec

@@ -1,0 +1,3 @@
+Symbol,Industry,Entry_Date,Exit_Date,Entry_Price,Exit_Price,Qty,Total_Charges_INR,Realized_PnL_INR,Net_Ret_Pct,Exit_Reason
+DLF,Realty,2026-12-24,2026-12-31,779.2,788.15,32,86.69,199.71,0.8,Rotated Out (Dropped from FPI 150 Leading Top-8)
+TECHM,Information Technology,2026-12-24,2026-12-31,890.7,918.0,28,87.35,677.05,2.71,Rotated Out (Dropped from FPI 150 Leading Top-8)

@@ -7,3 +7,7 @@ ORD-0005,2026-12-24 15:45:00 IST,BUY,COFORGE,Information Technology,11,2180.0,23
 ORD-0006,2026-12-24 15:45:00 IST,BUY,LENSKART,Consumer Services,35,712.3,24930.5,37.05,24967.55,FILLED,FPI 150 | Leading (Consumer Services) | Score 1.36 | Close > EMA200 & Max 2/Sec
 ORD-0007,2026-12-24 15:45:00 IST,BUY,DLF,Realty,32,779.2,24934.4,37.06,24971.46,FILLED,FPI 150 | Leading (Realty) | Score 1.16 | Close > EMA200 & Max 2/Sec
 ORD-0008,2026-12-24 15:45:00 IST,BUY,TECHM,Information Technology,28,890.7,24939.6,37.07,24976.67,FILLED,FPI 150 | Leading (Information Technology) | Score 0.86 | Close > EMA200 & Max 2/Sec
+ORD-0009,2026-12-31 17:07:51 IST,SELL,DLF,Realty,32,788.15,25220.8,49.63,25171.17,FILLED,Rotated Out (Dropped from FPI 150 Leading Top-8)
+ORD-0010,2026-12-31 17:07:51 IST,SELL,TECHM,Information Technology,28,918.0,25704.0,50.28,25653.72,FILLED,Rotated Out (Dropped from FPI 150 Leading Top-8)
+ORD-0011,2026-12-31 17:07:51 IST,BUY,PERSISTENT,Information Technology,4,6136.0,24544.0,36.48,24580.48,FILLED,FPI 150 | Leading (Information Technology) | Score 1.44 | Close > EMA200 & Max 2/Sec
+ORD-0012,2026-12-31 17:07:51 IST,BUY,KOTAKBANK,Financial Services,48,521.7,25041.6,37.22,25078.82,FILLED,FPI 150 | Leading (Financial Services) | Score 1.40 | Close > EMA200 & Max 2/Sec
