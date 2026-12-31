@@ -240,11 +240,14 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     background-attachment: fixed !important;
     color: {t['text']} !important;
   }}
+  [data-testid="stDecoration"] {{
+    display: none !important;
+  }}
   [data-testid="stHeader"] {{
     position: absolute !important;
     top: 0 !important;
     background: transparent !important;
-    height: 2.75rem !important;
+    height: 2.5rem !important;
     pointer-events: none !important;
   }}
   [data-testid="stToolbar"] {{
@@ -254,15 +257,15 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 1840px !important;
     width: 97% !important;
-    padding: 3.45rem 1.35rem 1.55rem !important;
+    padding: 0.85rem 1.35rem 1.45rem !important;
     margin: 0 auto !important;
   }}
   [data-testid="stVerticalBlock"] {{
-    gap: 0.44rem !important;
+    gap: 0.42rem !important;
   }}
   @media (max-width: 768px) {{
     .block-container, [data-testid="stMainBlockContainer"] {{
-      padding: 3.1rem 0.65rem 1.2rem !important;
+      padding: 2.75rem 0.65rem 1.2rem !important;
     }}
   }}
   /* Native Streamlit Pills Styling (Zero Radio Dots) */
@@ -563,10 +566,12 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
         out[sym] = (as_of, ltp, prev_close, ema200, day_chg_pct)
 
     # Overlay zero-lag Angel One SmartAPI live LTP/prev_close when configured
+    angel_ok = False
     if is_angel_configured():
         try:
             aq = fetch_angel_nse_quotes(all_syms)
             if aq.get("ok"):
+                angel_ok = True
                 qmap = aq["quotes"]
                 ft = aq.get("feed_time") or ist_now().strftime("%d-%b %H:%M")
                 feed_note = f"Angel Live ({ft[:17]})"
@@ -579,6 +584,8 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
                         out[sym] = (today_s, ltp_a, prev_a, out[sym][3], chg_a)
         except Exception:
             pass
+    if (not angel_ok) and feed_note.startswith("Live "):
+        feed_note = f"Yahoo {feed_note[5:]} (Pre-CAS)"
 
     return out, feed_note
 
@@ -938,6 +945,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
     fetch_syms = tuple(dict.fromkeys(open_df["Symbol"].tolist() + watch_syms))
     prices, feed_note = fetch_live_market(fetch_syms)
 
+    entry_date = str(meta.get("entry_date", "2026-12-24"))
     last_rebal = str(meta.get("last_rebalance_date", "2026-12-24"))
     as_of, nifty_now, _, nifty_e200, nifty_day_pct = prices["^NSEI"]
     _, brent_now, _, _, _ = prices["BZ=F"]
@@ -1078,7 +1086,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         render_html(
             f'<div class="aq-kpi-grid">'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks (Cash) Ledger</div><div class="aq-kpi-val">{inr(nav)}</div><div class="aq-kpi-sub {pnl_cls}">Pool {inr(pools["stocks_cash_inr"])} · {nav_pnl:+,.2f} ({sgn_pct(port_ret)})</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)} since {esc(last_rebal)}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Stocks Alpha vs NIFTY</div><div class="aq-kpi-val {alp_cls}">{sgn_pct(alpha)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">NIFTY {sgn_pct(nifty_ret)} since {esc(entry_date)}</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Options (Hedged) Ledger</div><div class="aq-kpi-val">{inr(opt_nav)}</div><div class="aq-kpi-sub {opt_cls}">Pool {inr(pools["options_hedged_inr"])} · Realized {opt_realized_all:+,.2f}</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Combined Desk Capital</div><div class="aq-kpi-val">{inr(total_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Cash {inr(nav)} + Opt {inr(opt_nav)}</div></div>'
             f'</div>'
@@ -1153,7 +1161,14 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 key="btn_dl_audit_html",
             )
             if not is_client:
-                st.caption("Share Client Link: `?view=client` (ya SEBI-neutral `?view=client&neutral=1`)")
+                render_html(
+                    '<div class="aq-card" style="padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px;">'
+                    '<span style="font-size:11.5px;color:var(--aq-muted);font-weight:600;white-space:nowrap;">Client Links</span>'
+                    '<span style="display:flex;gap:6px;white-space:nowrap;">'
+                    '<a href="?view=client" target="_blank" class="pill pill-n" style="text-decoration:none;">Standard ↗</a>'
+                    '<a href="?view=client&neutral=1" target="_blank" class="pill pill-g" style="text-decoration:none;">SEBI-Neutral ↗</a>'
+                    '</span></div>'
+                )
 
         col_watch, col_main = st.columns([0.92, 4.35], gap="small")
         with col_watch:
@@ -1612,7 +1627,7 @@ def main() -> None:
     active_theme = st.session_state.get("aq_theme_pill") or "Obsidian Dark"
     t = inject_theme_css(active_theme)
 
-    c_brand, c_th, c_auto, c_rf = st.columns([2.75, 4.45, 0.9, 1.05], gap="small")
+    c_brand, c_th, c_auto, c_rf, _ = st.columns([2.5, 4.3, 0.72, 0.88, 1.3], gap="small")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         if is_neutral:
