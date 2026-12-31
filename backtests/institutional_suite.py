@@ -127,9 +127,10 @@ def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: i
             matched = []
             for it in root.findall("./channel/item"):
                 title = (it.findtext("title") or "").strip()
-                t_low = title.lower()
-                if not any(a in t_low for a in aliases):
+                headline_only = title.rsplit(" - ", 1)[0].lower()
+                if not any(a in headline_only for a in aliases):
                     continue
+                t_low = headline_only
                 pub = (it.findtext("pubDate") or "")[:22].strip()
                 link = (it.findtext("link") or "").strip()
                 tag = "NEUTRAL"
