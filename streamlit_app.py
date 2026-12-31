@@ -54,6 +54,7 @@ from backtests.institutional_suite import (
     evaluate_all_clients_and_diffs,
     evaluate_midmonth_stock_alerts,
     execute_midmonth_stock_action,
+    fetch_market_wire_news,
     fetch_stock_news_alerts,
     format_clients_update_telegram,
     load_client_baskets,
@@ -389,6 +390,36 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     font-weight: 600 !important;
   }}
+  div[data-testid="stColumn"]:has(.aq-hdr-right-marker) [data-testid="stButtonGroup"] > div {{
+    justify-content: flex-end !important;
+  }}
+  div[data-testid="stColumn"]:has(.aq-hdr-chk-marker) [data-testid="stCheckbox"] {{
+    display: flex !important;
+    justify-content: flex-end !important;
+  }}
+  .aq-hdr-right-marker, .aq-hdr-chk-marker {{ display: none; }}
+  .aq-news-tape {{
+    display: flex; align-items: center; gap: 10px; overflow: hidden;
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
+    padding: 6px 12px; margin: -2px 0 11px; box-shadow: {t['shadow']}; backdrop-filter: blur(18px);
+  }}
+  .aq-tape-badge {{
+    flex-shrink: 0; font-size: 10px; font-weight: 800; letter-spacing: 0.05em;
+    padding: 3px 9px; border-radius: 999px; background: {t['accent']}; color: #fff;
+  }}
+  .aq-tape-viewport {{
+    overflow: hidden; flex: 1 1 auto; min-width: 0;
+  }}
+  .aq-tape-track {{
+    display: flex; width: max-content; gap: 28px; animation: aqTapeMove 60s linear infinite;
+  }}
+  .aq-news-tape:hover .aq-tape-track {{ animation-play-state: paused; }}
+  .aq-tape-item {{
+    white-space: nowrap; font-size: 11.5px; color: {t['text']} !important; text-decoration: none !important;
+    display: inline-flex; align-items: center; gap: 6px;
+  }}
+  .aq-tape-src {{ color: {t['muted']}; font-weight: 600; font-size: 10.5px; }}
+  @keyframes aqTapeMove {{ 0% {{ transform: translateX(0); }} 100% {{ transform: translateX(-50%); }} }}
   [data-testid="stNumberInput"] button {{
     background: {t['surface2']} !important;
     color: {t['text']} !important;
@@ -758,6 +789,32 @@ def cached_option_pulse(sym: str, spot_val: float, dte_val: int, lot_sz: int) ->
 @st.cache_data(ttl=1800, show_spinner=False)
 def cached_fresh_fpi_scan() -> tuple[pd.DataFrame, dict]:
     return refresh_fpi150_live_signals(use_live_yf=True, write_csv=False)
+
+
+@st.cache_data(ttl=1200, show_spinner=False)
+def cached_market_wire_tape() -> list[dict]:
+    return fetch_market_wire_news(limit=16)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_custom_stock_quotes(syms: tuple[str, ...]) -> dict[str, tuple[float, str]]:
+    """Fetch live LTP + sector fallback for arbitrary client NSE symbols."""
+    out: dict[str, tuple[float, str]] = {}
+    clean = [s.strip().upper().replace(".NS", "") for s in syms if s.strip()]
+    if not clean:
+        return out
+    try:
+        tkrs = [f"{s}.NS" for s in clean]
+        raw = yf.download(tkrs, period="5d", interval="1d", progress=False, auto_adjust=True)["Close"]
+        if isinstance(raw, pd.Series):
+            raw = raw.to_frame(name=tkrs[0])
+        for s in clean:
+            col = f"{s}.NS"
+            if col in raw.columns and not raw[col].dropna().empty:
+                out[s] = (round(float(raw[col].dropna().iloc[-1]), 2), "Client Custom NSE")
+    except Exception:
+        pass
+    return out
 
 
 def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
@@ -1239,6 +1296,22 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         f'</div>'
     )
 
+    wire_items = cached_market_wire_tape()
+    if wire_items:
+        t_items_html = "".join(
+            f'<a href="{esc(w["Link"])}" target="_blank" class="aq-tape-item">'
+            f'<span class="pill {esc(w["Severity"])}">{esc(w["Tag"])}</span>'
+            f'<span class="aq-tape-src">[{esc(w["Source"])}]</span>'
+            f'<span>{esc(w["Title"])}</span></a>'
+            for w in wire_items
+        )
+        render_html(
+            f'<div class="aq-news-tape">'
+            f'<span class="aq-tape-badge">NEWS WIRE · CNBC / TV / INVESTING</span>'
+            f'<div class="aq-tape-viewport"><div class="aq-tape-track">{t_items_html}{t_items_html}</div></div>'
+            f'</div>'
+        )
+
     if (not in_options_only) and nxt_m and int(nxt_m.get("days_away", 99)) <= 7:
         render_html(f'<div class="aq-alert"><span>🛡️ <strong>Macro / Union Budget Event Shield Active:</strong> {esc(nxt_m["name"])} ({esc(nxt_m["date"])}, {nxt_m["days_away"]}d away) — Options Desk pauses/reduces short risk; see <strong>Mid-Month Guard</strong> for Beta-adjusted NIFTY Put-Spread hedge sizing.</span><span class="pill pill-r">{esc(nxt_m.get("impact", "EVENT"))}</span></div>')
 
@@ -1652,18 +1725,41 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     '<div style="font-size:12px;color:var(--aq-muted);">Kisi bhi client ke liye kisi bhi din (chahe mahine ke beech mein) naya NSE Cash Top-8 basket banayein — exact share quantities, brokerage/STT aur optional Hedged Option lots ke saath PDF/CSV download karein.</div>'
                     '</div>'
                 )
-                cb1, cb2, cb3, cb4 = st.columns([1.4, 1.4, 1.2, 1.2], gap="small")
+                cb1, cb2, cb3, cb4 = st.columns([1.3, 1.6, 1.15, 1.15], gap="small")
                 with cb1:
                     client_label = st.text_input("Client Name / Reference", value="New Client Proposal", key="inp_cli_name")
                 with cb2:
-                    basket_src = st.selectbox("Basket Selection Mode", ["Replicate Active Model Top-8", "Fresh Live FPI 150 Top-8 (Today)"], index=0, key="sel_cli_src")
+                    basket_src = st.selectbox(
+                        "Basket Selection Mode",
+                        ["Replicate Active Model Top-8", "Fresh Live FPI 150 Top-8 (Today)", "Custom Client Stocks (Other Broker / Own List)"],
+                        index=0,
+                        key="sel_cli_src",
+                    )
                 with cb3:
                     client_cash = st.number_input("Cash Basket Capital ₹", min_value=100000.0, max_value=100000000.0, step=100000.0, value=1000000.0, key="inp_sizer_cash")
                 with cb4:
                     client_opt = st.number_input("Optional Hedged Options Pool ₹", min_value=0.0, max_value=100000000.0, step=200000.0, value=float(client_cash * 2.0), key="inp_sizer_opt")
 
                 basket_picks = holdings
-                if basket_src.startswith("Fresh"):
+                if basket_src.startswith("Custom"):
+                    raw_cust = st.text_input(
+                        "Enter Client NSE Symbols (comma-separated, up to 15 stocks — e.g. other broker call/holdings)",
+                        value="RELIANCE, HDFCBANK, TCS, INFY, SUNPHARMA, TRENT",
+                        key="inp_cli_custom_syms",
+                    )
+                    cust_list = list(dict.fromkeys(s.strip().upper().replace(".NS", "") for s in raw_cust.split(",") if s.strip()))[:15]
+                    st.session_state["aq_custom_watch"] = cust_list
+                    if cust_list:
+                        cust_px = cached_custom_stock_quotes(tuple(cust_list))
+                        cust_picks = []
+                        for s_c in cust_list:
+                            c_ltp, c_ind = cust_px.get(s_c, (0.0, "Custom NSE"))
+                            if c_ltp > 0:
+                                cust_picks.append({"Symbol": s_c, "Industry": c_ind, "LTP": c_ltp, "Reason": "Custom Client Call / Other Broker Stock (Outside FPI 150 Model)"})
+                        if cust_picks:
+                            basket_picks = cust_picks
+                    render_html('<div class="aq-alert"><span><strong>Custom Client Mode:</strong> Hamara FPI 150 Model Portfolio untouched rahega; is custom basket ke stocks ki <strong>live news/results ab Left Sidebar mein</strong> automatically dikhengi (backtest return is custom basket par alag hoga).</span><span class="pill pill-a">ISOLATED CUSTOM BASKET</span></div>')
+                elif basket_src.startswith("Fresh"):
                     with st.spinner("Scanning live NIFTY INDIA FPI 150 rankings for fresh client basket..."):
                         fresh_sig, fresh_info = cached_fresh_fpi_scan()
                     buys_sig = fresh_sig[fresh_sig["Signal"].astype(str).str.startswith("BUY")].head(8) if not fresh_sig.empty else pd.DataFrame()
@@ -1961,14 +2057,17 @@ def render_news_events_sidebar(open_syms: tuple[str, ...]) -> None:
     macro_info = assess_option_event_risk(cal_dte=45)
     ev_win = macro_info.get("upcoming_events") or []
     hols = macro_info.get("holidays_in_window") or []
-    corp_evs = cached_sidebar_corp_events(open_syms)
-    news_hits = cached_news_alerts(open_syms)
+    custom_sb = tuple(st.session_state.get("aq_custom_watch") or ())
+    watch_all_sb = tuple(dict.fromkeys(list(open_syms) + list(custom_sb)))
+    corp_evs = cached_sidebar_corp_events(watch_all_sb)
+    news_hits = cached_news_alerts(watch_all_sb)
 
     with st.sidebar:
+        sb_lbl = f"{len(open_syms)} HOLD + {len(custom_sb)} CUSTOM" if custom_sb else f"{len(open_syms)} TOP SLOTS"
         render_html(
             f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
             f'<strong style="font-size:13.5px;color:var(--aq-text);">Live Events &amp; News Rail</strong>'
-            f'<span class="pill pill-n">{len(open_syms)} TOP SLOTS</span>'
+            f'<span class="pill pill-n">{sb_lbl}</span>'
             f'</div>'
         )
 
@@ -2053,7 +2152,7 @@ def main() -> None:
         open_sb_syms = ()
     render_news_events_sidebar(open_sb_syms)
 
-    c_brand, c_th, c_auto, c_rf, _ = st.columns([2.5, 4.3, 0.72, 0.88, 1.3], gap="small")
+    c_brand, c_th, c_auto, c_rf, _ = st.columns([2.2, 4.9, 0.68, 0.88, 1.15], gap="small")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         if is_neutral:
@@ -2066,8 +2165,10 @@ def main() -> None:
             f'</div>'
         )
     with c_th:
+        st.markdown('<span class="aq-hdr-right-marker"></span>', unsafe_allow_html=True)
         theme_choice = pill_selector("Theme", list(THEMES.keys()), key="aq_theme_pill", default_idx=0)
     with c_auto:
+        st.markdown('<span class="aq-hdr-chk-marker"></span>', unsafe_allow_html=True)
         auto_live = st.checkbox("Live 60s", value=True)
     with c_rf:
         if st.button("🔄 Refresh", use_container_width=True):

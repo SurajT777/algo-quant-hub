@@ -164,6 +164,68 @@ def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: i
     return items_out
 
 
+_WIRE_FEEDS = (
+    "https://news.google.com/rss/search?q=(CNBC+OR+TradingView+OR+Investing+OR+Moneycontrol+OR+Economic+Times+OR+Zee+Business)+NSE+NIFTY+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
+    "https://news.google.com/rss/search?q=NSE+BSE+Nifty+Sensex+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
+    "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en",
+)
+_WIRE_SKIP = (
+    "share market live updates",
+    "latest share market news",
+    "stock market highlights",
+    "market live blog",
+    "sensex live:",
+)
+
+
+def _fetch_wire_url(url: str) -> list[dict]:
+    rows: list[dict] = []
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        xml_bytes = urllib.request.urlopen(req, timeout=5).read()
+        root = ET.fromstring(xml_bytes)
+        for it in root.findall("./channel/item"):
+            raw_title = (it.findtext("title") or "").strip()
+            if not raw_title:
+                continue
+            parts = raw_title.rsplit(" - ", 1)
+            head = parts[0].strip()
+            src = (it.findtext("source") or (parts[1].strip() if len(parts) > 1 else "Market Wire")).strip()
+            low = head.lower()
+            if any(sk in low for sk in _WIRE_SKIP):
+                continue
+            link = (it.findtext("link") or "").strip()
+            tag = "WIRE"
+            sev = "pill-n"
+            if _RED_NEWS_RE.search(low):
+                tag = "RISK"
+                sev = "pill-r"
+            elif _GREEN_NEWS_RE.search(low):
+                tag = "BULL"
+                sev = "pill-g"
+            rows.append({"Title": head, "Source": src[:22], "Link": link, "Tag": tag, "Severity": sev})
+            if len(rows) >= 10:
+                break
+    except Exception:
+        pass
+    return rows
+
+
+def fetch_market_wire_news(limit: int = 16) -> list[dict]:
+    """Fetch Indian business wire headlines (CNBC, TradingView, Investing, Moneycontrol, ET) concurrently."""
+    seen: set[str] = set()
+    merged: list[dict] = []
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for chunk in ex.map(_fetch_wire_url, _WIRE_FEEDS):
+            for r in chunk:
+                key = r["Title"][:48].lower()
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(r)
+    merged.sort(key=lambda x: 0 if x["Tag"] == "RISK" else (1 if x["Tag"] == "BULL" else 2))
+    return merged[:limit]
+
+
 def compute_macro_tail_hedge(cash_nav_inr: float, port_beta: float, nifty_spot: float, nifty_lot: int = 65) -> dict:
     """Size Beta-adjusted NIFTY Put-Spread defense for Budget/Fed/RBI macro weeks."""
     beta_expo = max(0.0, float(cash_nav_inr)) * max(0.2, float(port_beta))
