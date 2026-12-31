@@ -25,7 +25,13 @@ if str(ROOT) not in sys.path:
 
 from backtests.angel_connector import is_angel_configured, is_telegram_configured, send_telegram_alert
 from backtests.cloud_state import get_runtime_secrets
-from backtests.institutional_suite import compute_daily_shock_metrics, evaluate_midmonth_stock_alerts, fetch_stock_news_alerts
+from backtests.institutional_suite import (
+    compute_daily_shock_metrics,
+    evaluate_midmonth_stock_alerts,
+    fetch_stock_news_alerts,
+    format_clients_update_telegram,
+    load_client_baskets,
+)
 from backtests.nse_calendar import ist_now, ist_today, sync_nse_holidays_from_live
 from backtests.option_desk import evaluate_open_option_positions
 from backtests.paper_tracker import _load_meta, _save_meta, get_mtm_snapshot, preview_rebalance, rebalance_portfolio
@@ -132,6 +138,18 @@ def main() -> None:
             if _send_and_log("MIDMONTH_GUARD", f"⚠️ Mid-Month Stock Watchdog ({today_str})\n" + "\n".join(fresh_lines)):
                 meta_mm["midmonth_alerts"] = sent_map
                 _save_meta(meta_mm)
+            clients = load_client_baskets()
+            if clients:
+                px_map = {h["Symbol"]: h["Price_INR"] for h in snap.get("holdings", [])}
+                c_msg = format_clients_update_telegram(
+                    clients,
+                    [{"Symbol": h["Symbol"], "LTP": h["Price_INR"]} for h in snap.get("holdings", [])],
+                    px_map,
+                    f"Client Mid-Month Shock Watch ({today_str})",
+                    alert_symbols=[a["Symbol"] for a in fresh_alerts],
+                )
+                if c_msg:
+                    _send_and_log("CLIENT_MIDMONTH_ALERT", c_msg)
     print(f"3b. Mid-Month Guard: {len(mm_alerts)} active flag(s) -> {[a['Symbol'] + ':' + a['Flag'] for a in mm_alerts]}")
 
     if "--rebalance-on-due" in sys.argv:
@@ -153,6 +171,20 @@ def main() -> None:
                     meta["pre_alert_date"] = today_str
                     _save_meta(meta)
                     pre_sent_now = True
+                    clients = load_client_baskets()
+                    if clients:
+                        tgt_syms = sorted(set(pv.get("keep", [])) | set(pv.get("buy", [])))
+                        px_map = {h["Symbol"]: h["Price_INR"] for h in snap.get("holdings", [])}
+                        for b in pv.get("basket", []):
+                            px_map[b["Symbol"]] = b["Est_Px"]
+                        c_msg = format_clients_update_telegram(
+                            clients,
+                            [{"Symbol": s, "LTP": px_map.get(s, 0.0)} for s in tgt_syms],
+                            px_map,
+                            f"Pre-Close Client Basket Rebalance Diff ({today_str})",
+                        )
+                        if c_msg:
+                            _send_and_log("CLIENT_PRE_CLOSE", c_msg)
 
         # Warm pre-positioned Cloud Precision Waiter (for off-peak GitHub Actions runs arriving 14:58–15:25 IST)
         if (
@@ -190,6 +222,18 @@ def main() -> None:
                     )
                     print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
                     _send_and_log("REBALANCE_LIVE", msg)
+                    clients = load_client_baskets()
+                    if clients:
+                        snap_new = res_reb["snapshot"]
+                        px_map = {h["Symbol"]: h["Price_INR"] for h in snap_new.get("holdings", [])}
+                        c_msg = format_clients_update_telegram(
+                            clients,
+                            [{"Symbol": h["Symbol"], "LTP": h["Price_INR"]} for h in snap_new.get("holdings", [])],
+                            px_map,
+                            f"Client Basket LIVE Rebalance Orders ({res_reb['rebalance_date']})",
+                        )
+                        if c_msg:
+                            _send_and_log("CLIENT_REBALANCE_LIVE", c_msg)
             else:
                 print("4. Month-End Rebalance already executed today.")
         else:

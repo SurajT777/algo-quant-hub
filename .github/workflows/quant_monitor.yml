@@ -62,7 +62,7 @@ jobs:
         run: |
           git config user.name "AlgoQuant Guardian Bot"
           git config user.email "bot@algo-quant-hub.local"
-          git add backtests/nse_holidays.json backtests/option_paper_ledger.csv backtests/nav_history.csv backtests/paper_ledger.csv backtests/order_book.csv backtests/trade_history.csv backtests/paper_meta.json backtests/live_signal_sheet.csv backtests/sector_heatmap.csv || true
+          git add backtests/nse_holidays.json backtests/option_paper_ledger.csv backtests/nav_history.csv backtests/paper_ledger.csv backtests/order_book.csv backtests/trade_history.csv backtests/paper_meta.json backtests/live_signal_sheet.csv backtests/sector_heatmap.csv backtests/client_baskets.json || true
           if ! git diff --cached --quiet; then
             git commit -m "chore: 24/7 Guardian SL/NAV/Rebalance auto-sync"
             if ! git pull --rebase origin main; then

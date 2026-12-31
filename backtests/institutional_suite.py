@@ -9,6 +9,7 @@ Provides zero-bloat backend helpers for:
 6. Option Spread Expiry Payoff SVG & Printable Institutional Client Audit Statement.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import html
 import json
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtests.cloud_state import save_repo_files_batch
+from backtests.cloud_state import save_repo_file, save_repo_files_batch
 from backtests.nse_calendar import assess_stock_corporate_events, ist_now, ist_today
 from backtests.paper_tracker import (
     CDSL_DP_CHARGE_INR,
@@ -48,6 +49,7 @@ from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
 
 STRESS_JSON = ROOT / "backtests" / "stress_benchmarks.json"
+CLIENT_BASKETS_JSON = ROOT / "backtests" / "client_baskets.json"
 
 _STOCK_NEWS_ALIAS = {
     "DIVISLAB": ("divi", "divis"),
@@ -114,42 +116,50 @@ def compute_daily_shock_metrics(symbols: tuple[str, ...] | list[str]) -> dict[st
     return out
 
 
+def _fetch_news_for_symbol(sym: str, max_per_sym: int = 2) -> list[dict]:
+    su = str(sym).upper().strip()
+    aliases = _STOCK_NEWS_ALIAS.get(su, (su.lower(),))
+    q_str = f"({su} OR {aliases[0]}) NSE share OR stock OR ASM OR SEBI OR JV OR results when:7d"
+    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_str)}&hl=en-IN&gl=IN&ceid=IN:en"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        xml_bytes = urllib.request.urlopen(req, timeout=4).read()
+        root = ET.fromstring(xml_bytes)
+        matched = []
+        for it in root.findall("./channel/item"):
+            title = (it.findtext("title") or "").strip()
+            headline_only = title.rsplit(" - ", 1)[0].lower()
+            if not any(a in headline_only for a in aliases):
+                continue
+            t_low = headline_only
+            pub = (it.findtext("pubDate") or "")[:22].strip()
+            link = (it.findtext("link") or "").strip()
+            tag = "NEUTRAL"
+            sev = "pill-n"
+            if _RED_NEWS_RE.search(t_low):
+                tag = "RED CATALYST"
+                sev = "pill-r"
+            elif _GREEN_NEWS_RE.search(t_low):
+                tag = "GREEN CATALYST"
+                sev = "pill-g"
+            matched.append({"Symbol": su, "Title": title, "Date": pub, "Tag": tag, "Severity": sev, "Link": link})
+            if len(matched) >= max_per_sym and tag != "NEUTRAL":
+                break
+        matched.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
+        return matched[:max_per_sym]
+    except Exception:
+        return []
+
+
 def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: int = 2) -> list[dict]:
-    """Fetch recent Indian market headlines per held stock via Google News RSS (Red/Green catalyst tagged)."""
+    """Fetch recent Indian market headlines per held stock concurrently via Google News RSS."""
+    syms = [str(s).strip() for s in symbols if str(s).strip()]
+    if not syms:
+        return []
     items_out: list[dict] = []
-    for sym in symbols:
-        su = str(sym).upper().strip()
-        aliases = _STOCK_NEWS_ALIAS.get(su, (su.lower(),))
-        q_str = f"({su} OR {aliases[0]}) NSE share OR stock OR ASM OR SEBI OR JV OR results when:7d"
-        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_str)}&hl=en-IN&gl=IN&ceid=IN:en"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            xml_bytes = urllib.request.urlopen(req, timeout=4).read()
-            root = ET.fromstring(xml_bytes)
-            matched = []
-            for it in root.findall("./channel/item"):
-                title = (it.findtext("title") or "").strip()
-                headline_only = title.rsplit(" - ", 1)[0].lower()
-                if not any(a in headline_only for a in aliases):
-                    continue
-                t_low = headline_only
-                pub = (it.findtext("pubDate") or "")[:22].strip()
-                link = (it.findtext("link") or "").strip()
-                tag = "NEUTRAL"
-                sev = "pill-n"
-                if _RED_NEWS_RE.search(t_low):
-                    tag = "RED CATALYST"
-                    sev = "pill-r"
-                elif _GREEN_NEWS_RE.search(t_low):
-                    tag = "GREEN CATALYST"
-                    sev = "pill-g"
-                matched.append({"Symbol": su, "Title": title, "Date": pub, "Tag": tag, "Severity": sev, "Link": link})
-                if len(matched) >= max_per_sym and tag != "NEUTRAL":
-                    break
-            matched.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
-            items_out.extend(matched[:max_per_sym])
-        except Exception:
-            continue
+    with ThreadPoolExecutor(max_workers=min(8, len(syms))) as ex:
+        for res in ex.map(lambda s: _fetch_news_for_symbol(s, max_per_sym=max_per_sym), syms):
+            items_out.extend(res)
     items_out.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
     return items_out
 
@@ -461,16 +471,18 @@ def compute_holdings_correlation_and_events(symbols: tuple[str, ...], holdings_w
 
     events: list[dict] = []
     today_d = ist_today()
-    for s in syms:
+
+    def _ev_for(sym: str) -> list[dict]:
+        out_ev = []
         try:
-            res = assess_stock_corporate_events(s, start_d=today_d, cal_dte=14)
+            res = assess_stock_corporate_events(sym, start_d=today_d, cal_dte=14)
             for item in res.get("upcoming", []):
                 try:
                     d_obj = datetime.strptime(item["date"], "%Y-%m-%d").date()
                     d_away = (d_obj - today_d).days
                     if 0 <= d_away <= 21:
-                        events.append({
-                            "Symbol": s,
+                        out_ev.append({
+                            "Symbol": sym,
                             "Date": item["date"],
                             "Days_Left": d_away,
                             "Event": item["name"],
@@ -479,7 +491,13 @@ def compute_holdings_correlation_and_events(symbols: tuple[str, ...], holdings_w
                 except Exception:
                     continue
         except Exception:
-            continue
+            pass
+        return out_ev
+
+    if syms:
+        with ThreadPoolExecutor(max_workers=min(6, len(syms))) as ex:
+            for r_evs in ex.map(_ev_for, syms):
+                events.extend(r_evs)
     events.sort(key=lambda x: x["Days_Left"])
 
     return {
@@ -856,3 +874,161 @@ def build_client_basket_report_html(
     <strong>Execution Notes:</strong> Quantities assume whole NSE CNC delivery shares at current market prices including STT (0.10%), Stamp Duty (0.015%), NSE/SEBI/GST statutory charges &amp; ₹0 discount brokerage. Educational quantitative model &amp; analytical simulation — verify client suitability before live order transmission.
   </div>
 </body></html>"""
+
+
+def load_client_baskets() -> list[dict]:
+    """Load saved multi-client basket roster from backtests/client_baskets.json."""
+    if CLIENT_BASKETS_JSON.exists():
+        try:
+            data = json.loads(CLIENT_BASKETS_JSON.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    return []
+
+
+def save_client_basket_record(
+    client_name: str,
+    mode: str,
+    cash_capital_inr: float,
+    opt_capital_inr: float,
+    sim_result: dict,
+    as_of: str,
+    telegram_alerts: bool = True,
+    sync_github: bool = True,
+) -> dict:
+    """Save or update a client's live basket into backtests/client_baskets.json (reboot-proof)."""
+    cname = client_name.strip()
+    if not cname:
+        return {"ok": False, "msg": "Enter a valid Client Name first."}
+    cid = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or f"client-{len(load_client_baskets()) + 1}"
+    roster = load_client_baskets()
+    record = {
+        "id": cid,
+        "name": cname,
+        "mode": mode,
+        "cash_capital_inr": round(float(cash_capital_inr), 2),
+        "opt_capital_inr": round(float(opt_capital_inr), 2),
+        "unallocated_cash_inr": round(float(sim_result.get("idle_inr", 0.0)), 2),
+        "charges_inr": round(float(sim_result.get("charges_inr", 0.0)), 2),
+        "as_of": as_of,
+        "saved_ist": ist_now().strftime("%Y-%m-%d %H:%M IST"),
+        "telegram_alerts": bool(telegram_alerts),
+        "holdings": [
+            {
+                "Symbol": str(r["Symbol"]).upper(),
+                "Industry": str(r.get("Industry", "")),
+                "Qty": int(r["Qty"]),
+                "Entry_Price": float(r["LTP"]),
+            }
+            for r in sim_result.get("rows", [])
+            if int(r["Qty"]) > 0
+        ],
+    }
+    updated = [c for c in roster if c.get("id") != cid]
+    updated.append(record)
+    raw_txt = json.dumps(updated, indent=2)
+    CLIENT_BASKETS_JSON.write_text(raw_txt, encoding="utf-8")
+    sync = save_repo_file("backtests/client_baskets.json", raw_txt, f"Save client basket: {cname} ({as_of})") if sync_github else {"status": "LOCAL"}
+    return {"ok": True, "record": record, "count": len(updated), "sync": sync}
+
+
+def delete_client_basket_record(client_id: str, sync_github: bool = True) -> dict:
+    roster = load_client_baskets()
+    filtered = [c for c in roster if c.get("id") != client_id]
+    if len(filtered) == len(roster):
+        return {"ok": False, "msg": "Client ID not found."}
+    raw_txt = json.dumps(filtered, indent=2)
+    CLIENT_BASKETS_JSON.write_text(raw_txt, encoding="utf-8")
+    sync = save_repo_file("backtests/client_baskets.json", raw_txt, f"Remove client basket: {client_id}") if sync_github else {"status": "LOCAL"}
+    return {"ok": True, "count": len(filtered), "sync": sync}
+
+
+def evaluate_all_clients_and_diffs(
+    clients: list[dict],
+    price_map: dict[str, float],
+    target_picks: list[dict],
+) -> list[dict]:
+    """Evaluate every saved client's MTM NAV, Return %, and exact BUY/SELL rebalance diff vs target Top-8."""
+    target_syms = {str(h["Symbol"]).upper(): h for h in target_picks}
+    out: list[dict] = []
+    for c in clients:
+        cash_cap = max(1.0, float(c.get("cash_capital_inr", 200000.0)))
+        idle_c = float(c.get("unallocated_cash_inr", 0.0))
+        held_list = c.get("holdings", [])
+        held_map = {str(h["Symbol"]).upper(): int(h.get("Qty", 0)) for h in held_list}
+
+        cur_val = idle_c
+        held_syms_in_tgt = 0
+        diff_orders: list[dict] = []
+        freed_cash = idle_c
+
+        for h in held_list:
+            sym = str(h["Symbol"]).upper()
+            q = int(h.get("Qty", 0))
+            px = float(price_map.get(sym) or h.get("Entry_Price") or 0.0)
+            cur_val += q * px
+            if sym in target_syms:
+                held_syms_in_tgt += 1
+            else:
+                freed_cash += max(0.0, q * px - 35.0)
+                if q > 0 and px > 0:
+                    diff_orders.append({"Side": "SELL", "Symbol": sym, "Qty": q, "Est_Px": round(px, 2), "Value_INR": round(q * px, 2)})
+
+        new_picks = [s for s in target_syms if s not in held_map]
+        if new_picks and freed_cash > 0:
+            per_slot = freed_cash / len(new_picks)
+            for s in new_picks:
+                t_info = target_syms[s]
+                px = float(price_map.get(s) or t_info.get("LTP") or t_info.get("Entry") or 0.0)
+                if px > 0:
+                    q_buy = max(0, math.floor((per_slot * 0.996) / px))
+                    if q_buy > 0:
+                        diff_orders.append({"Side": "BUY", "Symbol": s, "Qty": q_buy, "Est_Px": round(px, 2), "Value_INR": round(q_buy * px, 2)})
+
+        ret_pct = ((cur_val / cash_cap) - 1.0) * 100.0
+        diff_txt = " | ".join(f"{d['Side']} {d['Symbol']} x{d['Qty']}" for d in diff_orders) or "Aligned (0 trades)"
+        out.append({
+            "id": c.get("id", ""),
+            "name": c.get("name", "Client"),
+            "mode": c.get("mode", "Model"),
+            "as_of": c.get("as_of", "--"),
+            "cash_capital_inr": cash_cap,
+            "opt_capital_inr": float(c.get("opt_capital_inr", 0.0)),
+            "live_nav_inr": round(cur_val, 2),
+            "pnl_inr": round(cur_val - cash_cap, 2),
+            "ret_pct": round(ret_pct, 2),
+            "telegram_alerts": bool(c.get("telegram_alerts", True)),
+            "aligned": len(diff_orders) == 0,
+            "diff_orders": diff_orders,
+            "diff_summary": diff_txt,
+        })
+    return out
+
+
+def format_clients_update_telegram(
+    clients: list[dict],
+    target_picks: list[dict],
+    price_map: dict[str, float],
+    headline: str,
+    alert_symbols: list[str] | None = None,
+) -> str:
+    """Build concise multi-client Telegram alert text when Rebalance or Shock Alert triggers."""
+    active = [c for c in clients if c.get("telegram_alerts", True)]
+    if not active:
+        return ""
+    evals = evaluate_all_clients_and_diffs(active, price_map, target_picks)
+    alert_set = {str(s).upper() for s in (alert_symbols or [])}
+
+    lines = [f"📣 {headline}"]
+    for ev, raw in zip(evals, active):
+        held_map = {str(h["Symbol"]).upper(): int(h.get("Qty", 0)) for h in raw.get("holdings", [])}
+        if alert_set:
+            hits = [f"{s} x{held_map[s]}" for s in alert_set if s in held_map]
+            if not hits:
+                continue
+            lines.append(f"• {ev['name']} (NAV ₹{ev['live_nav_inr']:,.0f}, {ev['ret_pct']:+.2f}%): Watch {', '.join(hits)}")
+        else:
+            lines.append(f"• {ev['name']} (NAV ₹{ev['live_nav_inr']:,.0f}, {ev['ret_pct']:+.2f}%): {ev['diff_summary']}")
+    return "\n".join(lines)[:3800] if len(lines) > 1 else ""

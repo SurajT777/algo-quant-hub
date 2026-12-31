@@ -905,7 +905,7 @@ def compute_stock_valuation_guard(symbols: list[str] | tuple[str, ...]) -> dict[
     if not syms:
         return {}
     out: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         for sym, res in ex.map(_fetch_single_valuation, syms):
             out[sym] = res
     return out

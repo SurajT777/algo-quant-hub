@@ -49,10 +49,15 @@ from backtests.institutional_suite import (
     compute_liquid_cash_overlay,
     compute_live_risk_scorecard,
     compute_macro_tail_hedge,
+    delete_client_basket_record,
+    evaluate_all_clients_and_diffs,
     evaluate_midmonth_stock_alerts,
     execute_midmonth_stock_action,
     fetch_stock_news_alerts,
+    format_clients_update_telegram,
+    load_client_baskets,
     load_stress_benchmarks,
+    save_client_basket_record,
     simulate_client_capital,
 )
 from backtests.nse_calendar import assess_option_event_risk, ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
@@ -522,65 +527,83 @@ def load_funds_pools() -> dict[str, float]:
     return st.session_state["aq_pools"]
 
 
-@st.cache_data(ttl=60, show_spinner=False)
-def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
-    all_syms = list(dict.fromkeys(list(symbols) + ["^NSEI", "BZ=F", "^INDIAVIX"]))
-    tickers = [s if (s.startswith("^") or "=" in s) else f"{s}.NS" for s in all_syms]
+def _is_nse_live_now() -> bool:
+    """True only during Mon-Fri NSE live trading hours (09:05-15:45 IST)."""
+    now = ist_now()
+    if not is_nse_trading_day(now.date()):
+        return False
+    hm = (now.hour, now.minute)
+    return (9, 5) <= hm <= (15, 45)
 
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_daily_baselines(all_syms: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float]], str]:
+    """Fetch 15mo daily closes & EMA200 only once/hour instead of every 60s refresh."""
+    tickers = [s if (s.startswith("^") or "=" in s) else f"{s}.NS" for s in all_syms]
     raw_d = yf.download(tickers, period="15mo", interval="1d", progress=False, auto_adjust=True)["Close"]
     if isinstance(raw_d, pd.Series):
         raw_d = raw_d.to_frame(name=tickers[0])
     raw_d.index = pd.to_datetime(raw_d.index).tz_localize(None)
+    nifty_d = raw_d["^NSEI"].dropna()
+    as_of_d = nifty_d.index[-1]
+    as_of = as_of_d.strftime("%Y-%m-%d")
 
+    base: dict[str, tuple[str, float, float, float]] = {}
+    for sym in all_syms:
+        col = sym if (sym.startswith("^") or "=" in sym) else f"{sym}.NS"
+        if col not in raw_d.columns or raw_d[col].dropna().empty:
+            base[sym] = (as_of, float("nan"), float("nan"), float("nan"))
+            continue
+        ser = raw_d[col].dropna()
+        ltp = float(ser.iloc[-1])
+        prev_c = float(ser.iloc[-2]) if len(ser) >= 2 else ltp
+        ema200 = float(ser.ewm(span=200, adjust=False).mean().iloc[-1])
+        base[sym] = (ser.index[-1].strftime("%Y-%m-%d"), ltp, prev_c, ema200)
+    return base, as_of
+
+
+def _build_live_quotes(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
+    all_syms = tuple(dict.fromkeys(list(symbols) + ["^NSEI", "BZ=F", "^INDIAVIX"]))
+    base_map, as_of = cached_daily_baselines(all_syms)
+    feed_note = f"EOD {as_of}"
+
+    # Skip 1m Yahoo download cleanly for commodities (`BZ=F` lacks 1m) and during midnight/weekend off-hours
+    live_tickers = [s if s.startswith("^") else f"{s}.NS" for s in all_syms if "=" not in s]
     raw_1m = pd.DataFrame()
     try:
-        dl_1m = yf.download(tickers, period="2d", interval="1m", progress=False, auto_adjust=True)["Close"]
-        raw_1m = dl_1m.to_frame(name=tickers[0]) if isinstance(dl_1m, pd.Series) else dl_1m
+        dl_1m = yf.download(live_tickers, period="2d", interval="1m", progress=False, auto_adjust=True)["Close"]
+        raw_1m = dl_1m.to_frame(name=live_tickers[0]) if isinstance(dl_1m, pd.Series) else dl_1m
         if not raw_1m.empty:
             raw_1m.index = pd.to_datetime(raw_1m.index).tz_localize(None)
     except Exception:
         raw_1m = pd.DataFrame()
 
-    nifty_d = raw_d["^NSEI"].dropna()
-    as_of_d = nifty_d.index[-1]
-    as_of = as_of_d.strftime("%Y-%m-%d")
-    feed_note = f"EOD {as_of}"
-
     if not raw_1m.empty and "^NSEI" in raw_1m.columns and not raw_1m["^NSEI"].dropna().empty:
         last_1m_ts = raw_1m["^NSEI"].dropna().index[-1]
-        if last_1m_ts.date() >= as_of_d.date():
+        if last_1m_ts.strftime("%Y-%m-%d") >= as_of:
             as_of = last_1m_ts.strftime("%Y-%m-%d")
             feed_note = f"Live {last_1m_ts.strftime('%d-%b %H:%M')}"
 
     out: dict[str, tuple[str, float, float, float, float]] = {}
     for sym in all_syms:
+        b_dt, b_ltp, b_prev, ema200 = base_map[sym]
+        ltp, prev_close = b_ltp, b_prev
         col = sym if (sym.startswith("^") or "=" in sym) else f"{sym}.NS"
-        if col not in raw_d.columns or raw_d[col].dropna().empty:
-            out[sym] = (as_of, float("nan"), float("nan"), float("nan"), 0.0)
-            continue
-
-        ser = raw_d[col].dropna()
-        ltp = float(ser.iloc[-1])
-        prev_close = float(ser.iloc[-2]) if len(ser) >= 2 else ltp
-        ema200 = float(ser.ewm(span=200, adjust=False).mean().iloc[-1])
-
         if not raw_1m.empty and col in raw_1m.columns and not raw_1m[col].dropna().empty:
             s1m = raw_1m[col].dropna()
-            if s1m.index[-1].date() >= ser.index[-1].date():
+            s1m_d = s1m.index[-1].strftime("%Y-%m-%d")
+            if s1m_d >= b_dt:
                 ltp = float(s1m.iloc[-1])
-                if s1m.index[-1].date() > ser.index[-1].date():
-                    prev_close = float(ser.iloc[-1])
-                else:
-                    prev_close = float(ser.iloc[-2]) if len(ser) >= 2 else ltp
+                prev_close = b_ltp if s1m_d > b_dt else b_prev
 
-        day_chg_pct = ((ltp / prev_close) - 1.0) * 100.0 if prev_close > 0 else 0.0
+        day_chg_pct = ((ltp / prev_close) - 1.0) * 100.0 if (not math.isnan(ltp) and prev_close > 0) else 0.0
         out[sym] = (as_of, ltp, prev_close, ema200, day_chg_pct)
 
-    # Overlay zero-lag Angel One SmartAPI live LTP/prev_close when configured
+    # Overlay zero-lag Angel One SmartAPI live LTP/prev_close when active
     angel_ok = False
     if is_angel_configured():
         try:
-            aq = fetch_angel_nse_quotes(all_syms)
+            aq = fetch_angel_nse_quotes(list(all_syms))
             if aq.get("ok"):
                 angel_ok = True
                 qmap = aq["quotes"]
@@ -602,6 +625,20 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
 
 
 @st.cache_data(ttl=60, show_spinner=False)
+def _fetch_live_60s(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
+    return _build_live_quotes(symbols)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _fetch_eod_cached(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
+    return _build_live_quotes(symbols)
+
+
+def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, float, float, float, float]], str]:
+    return _fetch_live_60s(symbols) if _is_nse_live_now() else _fetch_eod_cached(symbols)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def cached_opt_plan(sym: str, dte_val: int, tail_hedge: bool = False) -> dict:
     return build_hedged_option_plan(sym, dte=dte_val, tail_hedge=tail_hedge)
 
@@ -611,28 +648,43 @@ def cached_corr_and_events(syms: tuple[str, ...], weights_items: tuple[tuple[str
     return compute_holdings_correlation_and_events(syms, dict(weights_items))
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def cached_shock_and_news(syms: tuple[str, ...]) -> tuple[dict[str, dict], list[dict]]:
-    return compute_daily_shock_metrics(syms), fetch_stock_news_alerts(syms, max_per_sym=2)
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_shock_metrics(syms: tuple[str, ...]) -> dict[str, dict]:
+    return compute_daily_shock_metrics(syms)
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def cached_apex_intel(syms: tuple[str, ...]) -> tuple[dict[str, dict], list[dict]]:
-    return compute_smc_confirmation(syms), scan_holdings_uoa_radar(syms, None)
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_news_alerts(syms: tuple[str, ...]) -> list[dict]:
+    return fetch_stock_news_alerts(syms, max_per_sym=2)
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_smc_only(syms: tuple[str, ...]) -> dict[str, dict]:
+    return compute_smc_confirmation(syms)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_uoa_only(syms: tuple[str, ...]) -> list[dict]:
+    return scan_holdings_uoa_radar(syms, None)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
 def cached_time_machine(sym: str, dte_val: int, tail_hedge: bool, spot_bkt: float) -> dict:
     plan = build_hedged_option_plan(sym, dte=int(dte_val), tail_hedge=bool(tail_hedge))
     return run_option_time_machine(sym, plan, n_sims=10000, seed=19)
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def cached_compass_and_val(syms: tuple[str, ...], vix_bkt: float | None, vix_chg_bkt: float | None) -> tuple[dict, dict[str, dict]]:
-    return compute_market_compass_and_spectrum(syms, vix_now=vix_bkt, vix_chg_pct=vix_chg_bkt), compute_stock_valuation_guard(syms)
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_compass_only(syms: tuple[str, ...], vix_bkt: float | None, vix_chg_bkt: float | None) -> dict:
+    return compute_market_compass_and_spectrum(syms, vix_now=vix_bkt, vix_chg_pct=vix_chg_bkt)
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_valuation_only(syms: tuple[str, ...]) -> dict[str, dict]:
+    return compute_stock_valuation_guard(syms)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def cached_option_pulse(sym: str, spot_val: float, dte_val: int, lot_sz: int) -> dict:
     chain = fetch_angel_option_chain_safe(sym, spot=spot_val, dte=int(dte_val))
     greeks = fetch_angel_option_greeks(sym, chain.get("expiry", "")) if (chain.get("ok") and chain.get("expiry")) else {}
@@ -1174,7 +1226,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
 
         # Institutional Risk Scorecard + Dynamic Liquid Cash Yield + Client Audit Export
         liq_info = compute_liquid_cash_overlay(nav_df, tot_idle, regime, nav)
-        shock_home, _ = cached_shock_and_news(tuple(h["Symbol"] for h in holdings))
+        shock_home = cached_shock_metrics(tuple(h["Symbol"] for h in holdings))
         mm_active = [a for a in evaluate_midmonth_stock_alerts(holdings, nav, shock_metrics=shock_home) if a["Flag"] != "OK"]
         sc_card = compute_live_risk_scorecard(nav_df, hist_df)
         integrity_home = run_auto_immune_audit(holdings, nav, tot_stock, tot_idle)
@@ -1336,13 +1388,16 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                                 f"- **Broker Basket ({ord_win}):** {b_lines}{cas_note}"
                             )
             elif s_lbl == "Mid-Month Guard":
-                shock_map, news_list = cached_shock_and_news(tuple(h["Symbol"] for h in holdings))
+                syms_tup = tuple(h["Symbol"] for h in holdings)
+                shock_map = cached_shock_metrics(syms_tup)
+                news_list = cached_news_alerts(syms_tup)
                 mm_rows = evaluate_midmonth_stock_alerts(holdings, nav, shock_metrics=shock_map)
                 w_items_mm = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 2)) for h in holdings)
-                ce_mm = cached_corr_and_events(tuple(h["Symbol"] for h in holdings), w_items_mm)
+                ce_mm = cached_corr_and_events(syms_tup, w_items_mm)
                 tail_h = compute_macro_tail_hedge(nav, ce_mm["port_beta"], nifty_now, nifty_lot=65)
                 vix_bkt = round(float(vix_now), 1) if not math.isnan(vix_now) else None
-                comp_res, val_map = cached_compass_and_val(tuple(h["Symbol"] for h in holdings), vix_bkt, None)
+                comp_res = cached_compass_only(syms_tup, vix_bkt, None)
+                val_map = cached_valuation_only(syms_tup)
                 comp_idx = comp_res.get("indices") or {}
                 ni_c, bn_c = comp_idx.get("^NSEI") or {}, comp_idx.get("^NSEBANK") or {}
                 ni_st = f'{"ABV" if ni_c.get("above_e20") else "BLW"} EMA20 ({ni_c.get("chg_pct", 0):+.2f}%)' if ni_c else "--"
@@ -1397,7 +1452,8 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     f'<div class="aq-card"><div class="aq-card-hd"><span>📰 Holdings Red/Green Catalyst News Radar (7D)</span><span class="pill pill-n">ASM · SEBI · JV · ORDERS</span></div>{ev_rows_html}</div>'
                     '</div>'
                 )
-                smc_map, uoa_rows = cached_apex_intel(tuple(h["Symbol"] for h in holdings))
+                smc_map = cached_smc_only(syms_tup)
+                uoa_rows = cached_uoa_only(syms_tup)
                 c_per = comp_res.get("per_stock") or {}
                 uoa_tr_list = []
                 for u in uoa_rows:
@@ -1506,9 +1562,9 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                         tb_c.append(f'<tr><td><strong>{esc(r_s)}</strong> <span style="color:var(--aq-muted);font-size:10.5px;">(β {beta_s})</span></td>{"".join(tds)}</tr>')
                     render_html(f'<div class="aq-tbl-wrap" style="margin-top:10px;"><table class="aq-tbl"><thead><tr><th>6M Daily Correlation &amp; Beta</th>{th_c}</tr></thead><tbody>{"".join(tb_c)}</tbody></table></div>')
 
-                smc_re, uoa_re = cached_apex_intel(tuple(h["Symbol"] for h in holdings))
+                smc_re = cached_smc_only(tuple(h["Symbol"] for h in holdings))
                 opt_re = cached_opt_plan("NIFTY", 5)
-                ia_re = run_auto_immune_audit(holdings, nav, tot_stock, tot_idle, opt_plan=opt_re, uoa_rows=uoa_re)
+                ia_re = run_auto_immune_audit(holdings, nav, tot_stock, tot_idle, opt_plan=opt_re, uoa_rows=None)
                 ia_trs = "".join(
                     f'<tr><td><strong>{esc(c["check"])}</strong></td><td><span class="pill {"pill-g" if c["ok"] else "pill-r"}">{"PASS" if c["ok"] else "WARN"}</span></td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(c["detail"])}</td></tr>'
                     for c in ia_re["checks"]
@@ -1613,6 +1669,81 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                         use_container_width=True,
                         key="btn_dl_cli_csv",
                     )
+
+                if not is_client:
+                    sv1, sv2 = st.columns([2.0, 1.5], gap="small")
+                    with sv1:
+                        cli_tg_flag = st.checkbox("Include this client in automated Telegram Rebalance & Shock alerts", value=True, key="chk_cli_tg")
+                    with sv2:
+                        if st.button("💾 Save Client to Multi-Client Roster", key="btn_save_cli_roster", use_container_width=True):
+                            res_sv = save_client_basket_record(
+                                client_name=client_label,
+                                mode=basket_src,
+                                cash_capital_inr=client_cash,
+                                opt_capital_inr=client_opt,
+                                sim_result=sim,
+                                as_of=as_of,
+                                telegram_alerts=cli_tg_flag,
+                                sync_github=True,
+                            )
+                            if res_sv.get("ok"):
+                                st.success(f"Saved {client_label} ({res_sv['count']} clients in roster | {res_sv['sync'].get('status', 'LOCAL')})")
+                            else:
+                                st.warning(res_sv.get("msg"))
+
+                roster = load_client_baskets()
+                if roster:
+                    px_now_map = {s: v[1] for s, v in prices.items() if not math.isnan(v[1]) and v[1] > 0}
+                    evals = evaluate_all_clients_and_diffs(roster, px_now_map, basket_picks)
+                    r_trs = "".join(
+                        f'<tr><td><strong>{esc(ev["name"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["as_of"])} · {esc(ev["mode"][:22])}</div></td>'
+                        f'<td class="num">{inr(ev["cash_capital_inr"])}</td>'
+                        f'<td class="num"><strong>{inr(ev["live_nav_inr"])}</strong></td>'
+                        f'<td class="num"><span class="pill {"pill-g" if ev["ret_pct"]>=0 else "pill-r"}">{ev["pnl_inr"]:+,.0f} ({ev["ret_pct"]:+.2f}%)</span></td>'
+                        f'<td><span class="pill {"pill-g" if ev["telegram_alerts"] else "pill-n"}">{"TG ON" if ev["telegram_alerts"] else "OFF"}</span></td>'
+                        f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(ev["diff_summary"])}</td></tr>'
+                        for ev in evals
+                    )
+                    render_html(
+                        f'<div class="aq-tbl-wrap" style="margin:12px 0 8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>👥 Multi-Client Saved Roster &amp; Live Rebalance Diffs ({len(roster)} Clients)</span><span class="pill pill-g">AUTO TELEGRAM ENABLED</span></div>'
+                        f'<table class="aq-tbl"><thead><tr><th>Client</th><th class="num">Budget ₹</th><th class="num">Live NAV ₹</th><th class="num">MTM Return</th><th>Alerts</th><th class="aq-wrap">Diff Orders vs Target Top-8</th></tr></thead>'
+                        f'<tbody>{r_trs}</tbody></table></div>'
+                    )
+                    all_rows_export = []
+                    for ev, raw_c in zip(evals, roster):
+                        for d_ord in ev["diff_orders"]:
+                            all_rows_export.append({"Client": ev["name"], "Action_Type": "REBALANCE_DIFF", "Side": d_ord["Side"], "Symbol": d_ord["Symbol"], "Qty": d_ord["Qty"], "Est_Px": d_ord["Est_Px"], "Value_INR": d_ord["Value_INR"]})
+                        if not ev["diff_orders"]:
+                            for h_c in raw_c.get("holdings", []):
+                                all_rows_export.append({"Client": ev["name"], "Action_Type": "ACTIVE_HOLD", "Side": "HOLD", "Symbol": h_c["Symbol"], "Qty": h_c["Qty"], "Est_Px": h_c.get("Entry_Price", 0.0), "Value_INR": round(int(h_c["Qty"]) * float(px_now_map.get(h_c["Symbol"], h_c.get("Entry_Price", 0.0))), 2)})
+                    bulk_csv = pd.DataFrame(all_rows_export).to_csv(index=False) if all_rows_export else "Client,Message\nNone,Aligned"
+                    mc1, mc2 = st.columns(2, gap="small")
+                    with mc1:
+                        st.download_button(
+                            "📦 Download All-Clients Master CSV",
+                            data=bulk_csv.encode("utf-8"),
+                            file_name=f"All_Clients_Basket_Diffs_{as_of}.csv",
+                            mime="text/csv",
+                            use_container_width=True,
+                            key="btn_dl_bulk_cli",
+                        )
+                    with mc2:
+                        if not is_client and st.button("📲 Send Client Updates to Telegram Now", key="btn_send_cli_tg", disabled=not is_telegram_configured(), use_container_width=True):
+                            tg_txt = format_clients_update_telegram(roster, basket_picks, px_now_map, f"Manual Client Basket Status & Diffs ({as_of})")
+                            if tg_txt:
+                                tg_r = send_telegram_alert(tg_txt)
+                                st.success("Client updates sent to Telegram!") if tg_r.get("ok") else st.error(tg_r.get("reason"))
+                            else:
+                                st.info("No clients have Telegram alerts enabled.")
+                    if not is_client:
+                        with st.expander("🗑️ Remove Client from Roster", expanded=False):
+                            del_opts = {f"{c['name']} ({c['id']})": c["id"] for c in roster}
+                            sel_del = st.selectbox("Select Client to Remove", list(del_opts.keys()), key="sel_del_cli")
+                            if st.button("Remove Selected Client", key="btn_del_cli"):
+                                d_res = delete_client_basket_record(del_opts[sel_del], sync_github=True)
+                                if d_res.get("ok"):
+                                    st.success("Removed client from roster.")
+                                    st.rerun()
 
                 bench = load_stress_benchmarks()
                 eps = bench.get("episodes", [])
@@ -1797,7 +1928,7 @@ def main() -> None:
         if st.button("🔄 Refresh", use_container_width=True):
             st.cache_data.clear()
 
-    if auto_live and hasattr(st, "fragment"):
+    if auto_live and _is_nse_live_now() and hasattr(st, "fragment"):
         @st.fragment(run_every=60)
         def _live_frag() -> None:
             render_dashboard_body(theme_choice, is_client=is_client, is_neutral=is_neutral)
