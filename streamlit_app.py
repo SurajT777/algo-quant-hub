@@ -28,7 +28,7 @@ from backtests.angel_connector import (
     prepare_angel_cnc_orders,
     send_telegram_alert,
 )
-from backtests.apex_fusion import compute_smc_confirmation, run_auto_immune_audit, scan_holdings_uoa_radar
+from backtests.apex_fusion import compute_smc_confirmation, run_auto_immune_audit, run_option_time_machine, scan_holdings_uoa_radar
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
 from backtests.institutional_suite import (
     build_client_audit_html,
@@ -244,21 +244,25 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     position: absolute !important;
     top: 0 !important;
     background: transparent !important;
-    height: 2.5rem !important;
+    height: 2.75rem !important;
+    pointer-events: none !important;
+  }}
+  [data-testid="stToolbar"] {{
+    pointer-events: auto !important;
   }}
   {toolbar_rule}
   .block-container, [data-testid="stMainBlockContainer"] {{
-    max-width: 97.5vw !important;
+    max-width: 1580px !important;
     width: 100% !important;
-    padding: 2.85rem 1.8rem 1.8rem !important;
+    padding: 3.5rem 1.45rem 1.6rem !important;
     margin: 0 auto !important;
   }}
   [data-testid="stVerticalBlock"] {{
-    gap: 0.48rem !important;
+    gap: 0.44rem !important;
   }}
   @media (max-width: 768px) {{
     .block-container, [data-testid="stMainBlockContainer"] {{
-      padding: 2.6rem 0.65rem 1.2rem !important;
+      padding: 3.1rem 0.65rem 1.2rem !important;
     }}
   }}
   /* Native Streamlit Pills Styling (Zero Radio Dots) */
@@ -361,13 +365,18 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   [data-testid="stDownloadButton"] > button:hover {{
     border-color: {t['accent']} !important;
   }}
-  [data-testid="stMarkdownContainer"] code {{
+  [data-testid="stMarkdownContainer"] code,
+  [data-testid="stCaptionContainer"] code {{
     background: {t['surface2']} !important;
     color: {t['text']} !important;
     border: 1px solid {t['border']} !important;
     padding: 2px 6px !important;
     border-radius: 6px !important;
     font-size: 11px !important;
+  }}
+  [data-testid="stCaptionContainer"],
+  [data-testid="stCaptionContainer"] p {{
+    color: {t['muted']} !important;
   }}
   [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] span, [data-testid="stCheckbox"] p {{
     color: {t['text']} !important;
@@ -417,7 +426,7 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;
   }}
   .aq-charts-row {{
-    display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; margin-bottom: 14px;
+    display: grid; grid-template-columns: 1.42fr 1fr; gap: 14px; margin-bottom: 14px; align-items: stretch;
   }}
   @media (max-width: 980px) {{ .aq-charts-row {{ grid-template-columns: 1fr; }} }}
   .aq-bar-row {{
@@ -588,6 +597,12 @@ def cached_apex_intel(syms: tuple[str, ...]) -> tuple[dict[str, dict], list[dict
     return compute_smc_confirmation(syms), scan_holdings_uoa_radar(syms, None)
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_time_machine(sym: str, dte_val: int, tail_hedge: bool, spot_bkt: float) -> dict:
+    plan = build_hedged_option_plan(sym, dte=int(dte_val), tail_hedge=bool(tail_hedge))
+    return run_option_time_machine(sym, plan, n_sims=10000, seed=19)
+
+
 def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
     return next_month_rebalance_info(as_of_str, last_rebalance_str=last_rebalance_str)
 
@@ -598,7 +613,7 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
     pts_p = nav_df["Port_Ret_Pct"].astype(float).tolist()
     pts_n = nav_df["NIFTY_Ret_Pct"].astype(float).tolist()
     dates = [str(d)[5:10] for d in nav_df["Date"].tolist()]
-    W, H, pL, pR, pT, pB = 720, 175, 48, 22, 16, 26
+    W, H, pL, pR, pT, pB = 840, 238, 52, 20, 16, 26
     vals = pts_p + pts_n + [0.0]
     min_y, max_y = min(vals), max(vals)
     if max_y - min_y < 0.5:
@@ -615,22 +630,25 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
     path_n = " ".join(f"{'M' if i == 0 else 'L'}{xpos(i):.1f},{ypos(v):.1f}" for i, v in enumerate(pts_n))
     base_y = H - pB
     area_p = f"{path_p} L{xpos(len(pts_p)-1):.1f},{base_y:.1f} L{xpos(0):.1f},{base_y:.1f} Z"
-    dots_p = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="4.2" fill="{theme["green"]}" />' for i, v in enumerate(pts_p))
-    dots_n = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="3.2" fill="{theme["muted"]}" />' for i, v in enumerate(pts_n))
+    dots_p = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="4.5" fill="{theme["green"]}" />' for i, v in enumerate(pts_p))
+    dots_n = "".join(f'<circle cx="{xpos(i):.1f}" cy="{ypos(v):.1f}" r="3.4" fill="{theme["muted"]}" />' for i, v in enumerate(pts_n))
     lbls_x = "".join(f'<text x="{xpos(i):.1f}" y="{H-6}" fill="{theme["muted"]}" font-size="11" text-anchor="middle">{esc(d)}</text>' for i, d in enumerate(dates))
     y0 = ypos(0.0)
+    y_top, y_bot = ypos(max_y), ypos(min_y)
     return (
-        f'<svg viewBox="0 0 {W} {H}" width="100%" height="175" style="display:block;">'
+        f'<svg viewBox="0 0 {W} {H}" style="width:100%;height:auto;max-height:265px;display:block;">'
         f'<defs><linearGradient id="aqGrad" x1="0" y1="0" x2="0" y2="1">'
         f'<stop offset="0%" stop-color="{theme["green"]}" stop-opacity="0.24"/>'
         f'<stop offset="100%" stop-color="{theme["green"]}" stop-opacity="0.01"/>'
         f'</linearGradient></defs>'
-        f'<line x1="{pL}" y1="{y0:.1f}" x2="{W-pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1" />'
-        f'<text x="{pL-6}" y="{ypos(max_y)+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{max_y:+.2f}%</text>'
-        f'<text x="{pL-6}" y="{ypos(min_y)+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{min_y:+.2f}%</text>'
+        f'<line x1="{pL}" y1="{y_top:.1f}" x2="{W-pR}" y2="{y_top:.1f}" stroke="{theme["border"]}" stroke-width="0.9" stroke-dasharray="3 4" />'
+        f'<line x1="{pL}" y1="{y0:.1f}" x2="{W-pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1.2" />'
+        f'<line x1="{pL}" y1="{y_bot:.1f}" x2="{W-pR}" y2="{y_bot:.1f}" stroke="{theme["border"]}" stroke-width="0.9" stroke-dasharray="3 4" />'
+        f'<text x="{pL-6}" y="{y_top+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{max_y:+.2f}%</text>'
+        f'<text x="{pL-6}" y="{y_bot+4:.1f}" fill="{theme["muted"]}" font-size="11" text-anchor="end">{min_y:+.2f}%</text>'
         f'<path d="{area_p}" fill="url(#aqGrad)" />'
         f'<path d="{path_n}" fill="none" stroke="{theme["muted"]}" stroke-width="2" stroke-dasharray="4 3" />'
-        f'<path d="{path_p}" fill="none" stroke="{theme["green"]}" stroke-width="2.6" />'
+        f'<path d="{path_p}" fill="none" stroke="{theme["green"]}" stroke-width="2.8" />'
         f'{dots_n}{dots_p}{lbls_x}</svg>'
     )
 
@@ -785,11 +803,30 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
                 if is_tail
                 else f'CREDIT +{inr(op["net_credit_inr"])} · MAX LOSS -{inr(op["max_loss_inr"])}'
             )
+            tm = cached_time_machine(opt_sym, int(opt_dte), use_tail, round(float(op["spot"]), -1))
+            tm_html = ""
+            if tm.get("ok"):
+                e_cls = "pos" if tm["expected_pnl_inr"] >= 0 else "neg"
+                m_cls = "pos" if tm["median_pnl_inr"] >= 0 else "neg"
+                tm_html = (
+                    f'<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-green);">'
+                    f'<div class="aq-card-hd"><span>⏱️ 10,000-Session Time Machine Monte Carlo Odds Check (Seed {tm["seed"]})</span>'
+                    f'<span class="pill {tm["verdict_cls"]}">{esc(tm["verdict"])} · {tm["expiry_win_pct"]}% WIN PROBABILITY</span></div>'
+                    f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">'
+                    f'<span class="aq-chip">10,000 Replay Expiry Win: <strong class="pos">{tm["expiry_win_pct"]}%</strong></span>'
+                    f'<span class="aq-chip">1Y Real History ({tm["hist_trials"]} rolls): <strong>{tm["hist_win_pct"]}% Win</strong></span>'
+                    f'<span class="aq-chip">Mid-Week SL Risk: <strong class="neg">{tm["sl_hit_pct"]}%</strong></span>'
+                    f'<span class="aq-chip">Expected P&amp;L: <strong class="{e_cls}">{tm["expected_pnl_inr"]:+,.2f}</strong></span>'
+                    f'<span class="aq-chip">Median P&amp;L: <strong class="{m_cls}">{tm["median_pnl_inr"]:+,.2f}</strong></span>'
+                    f'<span class="aq-chip">95% Tail VaR (P05): <strong class="neg">{inr(tm["p05_var_inr"])}</strong></span>'
+                    f'</div></div>'
+                )
             render_html(
                 f'<div class="aq-card" style="margin-top:8px;margin-bottom:10px;">'
                 f'<div class="aq-card-hd"><span>Expiry Payoff Diagram ({esc(op["strategy"])} · Breakevens &amp; Max Loss Shield)</span>'
                 f'<span class="pill pill-g">{p_pill_txt}</span></div>'
                 f'{payoff_svg}</div>'
+                f'{tm_html}'
             )
         else:
             gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event / Corp-Action Guard Blocked ({ev.get('action', 'Major Event')})"
@@ -1569,7 +1606,7 @@ def main() -> None:
     active_theme = st.session_state.get("aq_theme_pill") or "Obsidian Dark"
     t = inject_theme_css(active_theme)
 
-    c_brand, c_th, c_auto, c_rf = st.columns([2.5, 5.2, 0.85, 0.85], gap="small")
+    c_brand, c_th, c_auto, c_rf = st.columns([2.75, 4.45, 0.9, 1.05], gap="small")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         if is_neutral:

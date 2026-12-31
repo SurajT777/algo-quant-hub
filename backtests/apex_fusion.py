@@ -33,7 +33,7 @@ from backtests.angel_connector import (
     is_angel_configured,
 )
 from backtests.nse_calendar import ist_now
-from backtests.option_desk import fetch_all_nse_lot_sizes
+from backtests.option_desk import INDEX_YF_MAP, fetch_all_nse_lot_sizes
 
 
 def _find_pivots(high_arr: np.ndarray, low_arr: np.ndarray, left_len: int = 20, right_len: int = 3) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
@@ -403,4 +403,135 @@ def run_auto_immune_audit(
         "git_sha": git_sha,
         "verified_ist": ist_now().strftime("%Y-%m-%d %H:%M IST"),
         "checks": checks,
+    }
+
+
+def _norm_cdf_vec(x: np.ndarray) -> np.ndarray:
+    """Fast pure-NumPy normal CDF (Abramowitz & Stegun erf approximation)."""
+    z = np.asarray(x, dtype=float) / math.sqrt(2.0)
+    sign = np.sign(z)
+    ax = np.abs(z)
+    t = 1.0 / (1.0 + 0.3275911 * ax)
+    poly = (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t)
+    erf_val = sign * (1.0 - poly * np.exp(-ax * ax))
+    return 0.5 * (1.0 + erf_val)
+
+
+def _bs_vec(spot: np.ndarray, strike: float, t_years: float, vol: float, kind: str, r: float = 0.065) -> np.ndarray:
+    """Vectorized Black-Scholes option value across 10,000 paths."""
+    k = float(strike)
+    s = np.maximum(np.asarray(spot, dtype=float), 1e-6)
+    if t_years <= 1e-5:
+        return np.maximum(0.0, s - k) if kind == "CE" else np.maximum(0.0, k - s)
+    sqt = math.sqrt(t_years)
+    v = max(0.05, float(vol))
+    d1 = (np.log(s / k) + (r + 0.5 * v * v) * t_years) / (v * sqt)
+    d2 = d1 - v * sqt
+    disc = k * math.exp(-r * t_years)
+    if kind == "CE":
+        return np.maximum(0.0, s * _norm_cdf_vec(d1) - disc * _norm_cdf_vec(d2))
+    return np.maximum(0.0, disc * _norm_cdf_vec(-d2) - s * _norm_cdf_vec(-d1))
+
+
+def run_option_time_machine(symbol: str, plan: dict, n_sims: int = 10000, seed: int = 19) -> dict:
+    """Replay 10,000 Monte Carlo paths + past 1Y rolling sessions before risking capital."""
+    sym = str(symbol).strip().upper()
+    legs = (plan or {}).get("legs") or []
+    spot0 = float((plan or {}).get("spot") or 0.0)
+    if not legs or spot0 <= 0:
+        return {"ok": False, "reason": "No active option legs (Gate Blocked / Stay Flat)."}
+
+    tkr = INDEX_YF_MAP.get(sym, sym if (sym.startswith("^") or "=" in sym) else f"{sym}.NS")
+    try:
+        raw = yf.download(tkr, period="1y", interval="1d", progress=False, auto_adjust=True)
+        if raw is None or raw.empty:
+            return {"ok": False, "reason": f"Insufficient 1Y history for {sym}."}
+        cl = raw["Close"]
+        if isinstance(cl, pd.DataFrame):
+            cl = cl.iloc[:, 0]
+        closes = cl.dropna().to_numpy(dtype=float)
+    except Exception as exc:
+        return {"ok": False, "reason": f"History fetch failed: {exc}"}
+
+    closes = closes[closes > 0]
+    if len(closes) < 35:
+        return {"ok": False, "reason": f"Need >=35 sessions for {sym} replay (got {len(closes)})."}
+
+    log_rets = np.diff(np.log(closes))
+    steps = max(1, int(plan.get("trading_dte", plan.get("dte", 5))))
+    vol = max(0.08, float(plan.get("vix", 14.0)) / 100.0)
+    entry_cost = float(plan.get("entry_costs_inr", 0.0))
+    sl_cap = abs(float(plan.get("sl_trigger_inr", 0.0)))
+
+    rng = np.random.default_rng(int(seed))
+    idx = rng.integers(0, len(log_rets), size=(int(n_sims), steps))
+    spot_paths = spot0 * np.exp(np.cumsum(log_rets[idx], axis=1))
+
+    stopped = np.zeros(int(n_sims), dtype=bool)
+    exit_pnl = np.zeros(int(n_sims), dtype=float)
+
+    for step_i in range(steps):
+        s_step = spot_paths[:, step_i]
+        t_rem = max(0.0, (steps - 1 - step_i) / 252.0)
+        mtm = np.full(int(n_sims), -entry_cost, dtype=float)
+        for lg in legs:
+            val_t = _bs_vec(s_step, float(lg["Strike"]), t_rem, vol, str(lg["Kind"]).upper())
+            diff = (val_t - float(lg["Prem"])) if lg["Side"] == "BUY" else (float(lg["Prem"]) - val_t)
+            mtm += diff * float(lg["Qty"])
+
+        if step_i < steps - 1 and sl_cap > 0:
+            hit_now = (~stopped) & (mtm <= -sl_cap)
+            if np.any(hit_now):
+                ml_raw = float(plan.get("max_loss_inr", 0.0))
+                loss_floor = -(ml_raw + entry_cost) if ml_raw > 0 else -max(sl_cap, abs(float(np.min(mtm[hit_now]))))
+                exit_pnl[hit_now] = np.maximum(loss_floor, mtm[hit_now])
+                stopped |= hit_now
+        elif step_i == steps - 1:
+            alive = ~stopped
+            exit_pnl[alive] = mtm[alive]
+
+    # Historical rolling replay on actual past 1Y sessions (deterministic check without sampling noise)
+    hist_pnls = []
+    for i in range(0, len(closes) - steps):
+        s_exp = spot0 * (closes[i + steps] / closes[i])
+        hp = -entry_cost
+        for lg in legs:
+            k = float(lg["Strike"])
+            intr = max(0.0, s_exp - k) if lg["Kind"] == "CE" else max(0.0, k - s_exp)
+            hp += ((intr - float(lg["Prem"])) if lg["Side"] == "BUY" else (float(lg["Prem"]) - intr)) * float(lg["Qty"])
+        hist_pnls.append(hp)
+    hist_arr = np.asarray(hist_pnls, dtype=float) if hist_pnls else np.asarray([0.0])
+
+    win_pct = round(float(np.mean(exit_pnl > 0.0) * 100.0), 1)
+    sl_hit_pct = round(float(np.mean(stopped) * 100.0), 1)
+    exp_pnl = round(float(np.mean(exit_pnl)), 2)
+    med_pnl = round(float(np.median(exit_pnl)), 2)
+    var_05 = round(float(np.percentile(exit_pnl, 5)), 2)
+    upside_95 = round(float(np.percentile(exit_pnl, 95)), 2)
+    hist_win = round(float(np.mean(hist_arr > 0.0) * 100.0), 1)
+
+    if win_pct >= 62.0 and exp_pnl > 0:
+        verdict, verdict_cls = "STRONG EDGE", "pill-g"
+    elif win_pct >= 54.0 and exp_pnl > 0:
+        verdict, verdict_cls = "POSITIVE EDGE", "pill-a"
+    else:
+        verdict, verdict_cls = "COIN FLIP / CAUTION", "pill-r"
+
+    return {
+        "ok": True,
+        "symbol": sym,
+        "n_sims": int(n_sims),
+        "seed": int(seed),
+        "steps": steps,
+        "lookback_sessions": int(len(log_rets)),
+        "expiry_win_pct": win_pct,
+        "sl_hit_pct": sl_hit_pct,
+        "expected_pnl_inr": exp_pnl,
+        "median_pnl_inr": med_pnl,
+        "p05_var_inr": var_05,
+        "p95_upside_inr": upside_95,
+        "hist_trials": int(len(hist_arr)),
+        "hist_win_pct": hist_win,
+        "verdict": verdict,
+        "verdict_cls": verdict_cls,
     }

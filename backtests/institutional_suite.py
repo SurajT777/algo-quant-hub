@@ -623,7 +623,7 @@ def build_option_payoff_svg(plan: dict, theme: dict[str, str]) -> str:
             frac = abs(ys[i]) / max(1e-9, abs(ys[i]) + abs(ys[i + 1]))
             be_points.append(round(float(xs[i] + frac * (xs[i + 1] - xs[i])), 0))
 
-    W, H, pL, pR, pT, pB = 720, 200, 62, 24, 18, 30
+    W, H, pL, pR, pT, pB = 840, 225, 62, 22, 18, 30
     y_lo = min(min(ys), -500.0)
     y_hi = max(max(ys), 500.0)
     pad = (y_hi - y_lo) * 0.14
@@ -637,27 +637,31 @@ def build_option_payoff_svg(plan: dict, theme: dict[str, str]) -> str:
         return pT + ((y_hi - yv) / max(1e-9, y_hi - y_lo)) * (H - pT - pB)
 
     y0 = px_y(0.0)
+    y_max_px = px_y(max(ys))
+    y_min_px = px_y(min(ys))
     sx = px_x(spot)
     path_main = " ".join(f"{'M' if i == 0 else 'L'}{px_x(float(x)):.1f},{px_y(float(y)):.1f}" for i, (x, y) in enumerate(zip(xs, ys)))
     area_pos = " ".join(f"{'M' if i == 0 else 'L'}{px_x(float(x)):.1f},{px_y(max(0.0, float(y))):.1f}" for i, (x, y) in enumerate(zip(xs, ys))) + f" L{px_x(float(xs[-1])):.1f},{y0:.1f} L{px_x(float(xs[0])):.1f},{y0:.1f} Z"
     area_neg = " ".join(f"{'M' if i == 0 else 'L'}{px_x(float(x)):.1f},{px_y(min(0.0, float(y))):.1f}" for i, (x, y) in enumerate(zip(xs, ys))) + f" L{px_x(float(xs[-1])):.1f},{y0:.1f} L{px_x(float(xs[0])):.1f},{y0:.1f} Z"
 
     be_marks = "".join(
-        f'<circle cx="{px_x(b):.1f}" cy="{y0:.1f}" r="4" fill="{theme["amber"]}" />'
+        f'<circle cx="{px_x(b):.1f}" cy="{y0:.1f}" r="4.2" fill="{theme["amber"]}" />'
         f'<text x="{px_x(b):.1f}" y="{y0 - 8:.1f}" fill="{theme["amber"]}" font-size="10.5" font-weight="700" text-anchor="middle">BE {b:,.0f}</text>'
         for b in be_points[:2]
     )
     return (
-        f'<svg viewBox="0 0 {W} {H}" width="100%" height="200" style="display:block;">'
+        f'<svg viewBox="0 0 {W} {H}" style="width:100%;height:auto;max-height:260px;display:block;">'
+        f'<line x1="{pL}" y1="{y_max_px:.1f}" x2="{W - pR}" y2="{y_max_px:.1f}" stroke="{theme["border"]}" stroke-width="0.9" stroke-dasharray="3 4" />'
         f'<line x1="{pL}" y1="{y0:.1f}" x2="{W - pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1.2" />'
+        f'<line x1="{pL}" y1="{y_min_px:.1f}" x2="{W - pR}" y2="{y_min_px:.1f}" stroke="{theme["border"]}" stroke-width="0.9" stroke-dasharray="3 4" />'
         f'<line x1="{sx:.1f}" y1="{pT}" x2="{sx:.1f}" y2="{H - pB}" stroke="{theme["accent"]}" stroke-width="1.5" stroke-dasharray="4 3" />'
         f'<text x="{sx:.1f}" y="{H - 8}" fill="{theme["accent"]}" font-size="11" font-weight="700" text-anchor="middle">Spot {spot:,.0f}</text>'
-        f'<text x="{pL - 6}" y="{px_y(max(ys)) + 4:.1f}" fill="{theme["green"]}" font-size="10.5" text-anchor="end">+₹{max(ys):,.0f}</text>'
+        f'<text x="{pL - 6}" y="{y_max_px + 4:.1f}" fill="{theme["green"]}" font-size="10.5" text-anchor="end">+₹{max(ys):,.0f}</text>'
         f'<text x="{pL - 6}" y="{y0 + 4:.1f}" fill="{theme["muted"]}" font-size="10.5" text-anchor="end">₹0</text>'
-        f'<text x="{pL - 6}" y="{px_y(min(ys)) + 4:.1f}" fill="{theme["red"]}" font-size="10.5" text-anchor="end">-₹{abs(min(ys)):,.0f}</text>'
+        f'<text x="{pL - 6}" y="{y_min_px + 4:.1f}" fill="{theme["red"]}" font-size="10.5" text-anchor="end">-₹{abs(min(ys)):,.0f}</text>'
         f'<path d="{area_pos}" fill="{theme["green"]}" fill-opacity="0.18" />'
         f'<path d="{area_neg}" fill="{theme["red"]}" fill-opacity="0.16" />'
-        f'<path d="{path_main}" fill="none" stroke="{theme["text"]}" stroke-width="2.4" />'
+        f'<path d="{path_main}" fill="none" stroke="{theme["text"]}" stroke-width="2.5" />'
         f'{be_marks}'
         f'</svg>'
     )
