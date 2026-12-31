@@ -1,0 +1,141 @@
+{
+  "generated_on": "2026-12-24",
+  "period": "2022-10-14 to 2026-12-24",
+  "fpi_5y": {
+    "cagr_pct": 33.48,
+    "max_dd_pct": -15.25,
+    "sharpe": 1.68,
+    "sortino": 1.3,
+    "calmar": 2.19,
+    "worst_12m_pct": -3.87,
+    "best_12m_pct": 170.88,
+    "nifty_cagr_pct": 9.64,
+    "nifty_max_dd_pct": -15.77,
+    "nifty_sharpe": 0.8,
+    "total_tax_paid_inr": 55590.65
+  },
+  "episodes": [
+    {
+      "episode": "2022\u20132023 Choppy Consolidation",
+      "start": "2022-10-14",
+      "end": "2023-03-28",
+      "port_ret_pct": -4.32,
+      "nifty_ret_pct": -1.36,
+      "port_maxdd_pct": -11.26,
+      "nifty_maxdd_pct": -9.93,
+      "alpha_pct": -2.96
+    },
+    {
+      "episode": "2024 Election Volatility Week",
+      "start": "2024-05-24",
+      "end": "2024-06-14",
+      "port_ret_pct": 6.24,
+      "nifty_ret_pct": 2.22,
+      "port_maxdd_pct": -12.74,
+      "nifty_maxdd_pct": -5.93,
+      "alpha_pct": 4.03
+    },
+    {
+      "episode": "Oct-2024 to Mar-2025 Market Correction",
+      "start": "2024-09-26",
+      "end": "2025-03-04",
+      "port_ret_pct": 7.03,
+      "nifty_ret_pct": -15.77,
+      "port_maxdd_pct": -10.84,
+      "nifty_maxdd_pct": -15.77,
+      "alpha_pct": 22.79
+    },
+    {
+      "episode": "2026 Mid-Year Swing & Crude Shock",
+      "start": "2026-01-01",
+      "end": "2026-06-30",
+      "port_ret_pct": 2.47,
+      "nifty_ret_pct": -8.72,
+      "port_maxdd_pct": -6.37,
+      "nifty_maxdd_pct": -15.18,
+      "alpha_pct": 11.19
+    },
+    {
+      "episode": "Full OOS Verification Window",
+      "start": "2022-10-14",
+      "end": "2026-12-24",
+      "port_ret_pct": 235.77,
+      "nifty_ret_pct": 47.1,
+      "port_maxdd_pct": -15.25,
+      "nifty_maxdd_pct": -15.77,
+      "alpha_pct": 188.67
+    }
+  ],
+  "midmonth_ablation": [
+    {
+      "rule": "Pure Calendar Month-End (Active Core)",
+      "cagr_pct": 32.46,
+      "max_dd_pct": -15.58,
+      "sharpe": 1.6,
+      "calmar": 2.08,
+      "worst_12m_pct": -5.88,
+      "mid_exits": 0,
+      "verdict": "Best Compounding"
+    },
+    {
+      "rule": "Mid-Month EMA200 Structural Cut",
+      "cagr_pct": 32.15,
+      "max_dd_pct": -15.6,
+      "sharpe": 1.6,
+      "calmar": 2.06,
+      "worst_12m_pct": -7.62,
+      "mid_exits": 8,
+      "verdict": "Safe Emergency Guard"
+    },
+    {
+      "rule": "Mid-Month Hard SL (-12%)",
+      "cagr_pct": 30.79,
+      "max_dd_pct": -15.4,
+      "sharpe": 1.56,
+      "calmar": 2.0,
+      "worst_12m_pct": -6.79,
+      "mid_exits": 17,
+      "verdict": "Small Whipsaw Cost"
+    },
+    {
+      "rule": "Mid-Month Hard SL (-10%)",
+      "cagr_pct": 28.75,
+      "max_dd_pct": -14.8,
+      "sharpe": 1.49,
+      "calmar": 1.94,
+      "worst_12m_pct": -8.25,
+      "mid_exits": 29,
+      "verdict": "Drops Winners Early"
+    },
+    {
+      "rule": "Parabolic +20% 50%-Trim + -12% SL",
+      "cagr_pct": 26.52,
+      "max_dd_pct": -13.48,
+      "sharpe": 1.56,
+      "calmar": 1.97,
+      "worst_12m_pct": -4.19,
+      "mid_exits": 47,
+      "verdict": "Lowest Drawdown"
+    },
+    {
+      "rule": "Fixed +15% Profit Target Cap",
+      "cagr_pct": 25.2,
+      "max_dd_pct": -14.5,
+      "sharpe": 1.49,
+      "calmar": 1.74,
+      "worst_12m_pct": -1.81,
+      "mid_exits": 62,
+      "verdict": "Hurts Momentum Alpha"
+    },
+    {
+      "rule": "Trailing Stop (-12% From Peak)",
+      "cagr_pct": 23.77,
+      "max_dd_pct": -18.16,
+      "sharpe": 1.33,
+      "calmar": 1.31,
+      "worst_12m_pct": -3.27,
+      "mid_exits": 55,
+      "verdict": "Avoid (High Whipsaw)"
+    }
+  ]
+}

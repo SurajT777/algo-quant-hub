@@ -29,6 +29,17 @@ from backtests.angel_connector import (
     send_telegram_alert,
 )
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
+from backtests.institutional_suite import (
+    build_client_audit_html,
+    build_option_payoff_svg,
+    compute_holdings_correlation_and_events,
+    compute_liquid_cash_overlay,
+    compute_live_risk_scorecard,
+    evaluate_midmonth_stock_alerts,
+    execute_midmonth_stock_action,
+    load_stress_benchmarks,
+    simulate_client_capital,
+)
 from backtests.nse_calendar import ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
@@ -540,6 +551,11 @@ def cached_opt_plan(sym: str, dte_val: int) -> dict:
     return build_hedged_option_plan(sym, dte=dte_val)
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_corr_and_events(syms: tuple[str, ...], weights_items: tuple[tuple[str, float], ...]) -> dict:
+    return compute_holdings_correlation_and_events(syms, dict(weights_items))
+
+
 def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
     return next_month_rebalance_info(as_of_str, last_rebalance_str=last_rebalance_str)
 
@@ -621,7 +637,7 @@ def _render_positions_table(holdings: list[dict]) -> None:
     )
 
 
-def _render_options_desk(pools: dict[str, float]) -> None:
+def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_client: bool = False) -> None:
     opt_cap = pools["options_hedged_inr"]
     opt_df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame()
     open_opt_cnt = int((opt_df["Status"] == "OPEN").sum()) if (not opt_df.empty and "Status" in opt_df.columns) else 0
@@ -707,19 +723,27 @@ def _render_options_desk(pools: dict[str, float]) -> None:
                 f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th>Hedge Role</th>'
                 f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
             )
-            ex1, ex2 = st.columns([1.8, 3.2], gap="small")
-            with ex1:
-                if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK"), key="btn_log_opt_paper", use_container_width=True):
-                    res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
-                    if res_ex["ok"]:
-                        st.cache_data.clear()
-                        st.success(f"Logged {res_ex['trade_id']} ({res_ex['sync']['status']})")
-                        st.rerun()
-                    else:
-                        st.warning(res_ex["msg"])
-            with ex2:
-                sync_msg = "GitHub Sync ACTIVE (Reboot-Proof)" if is_github_sync_configured() else "GitHub Actions 24/7 SL Monitor Active · Cloud UI saves require GITHUB_TOKEN Secret"
-                st.caption(f"0% Naked Rule Enforced · Auto SL 1.6x monitored every 30m · {sync_msg}")
+            if not is_client:
+                ex1, ex2 = st.columns([1.8, 3.2], gap="small")
+                with ex1:
+                    if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK"), key="btn_log_opt_paper", use_container_width=True):
+                        res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
+                        if res_ex["ok"]:
+                            st.cache_data.clear()
+                            st.success(f"Logged {res_ex['trade_id']} ({res_ex['sync']['status']})")
+                            st.rerun()
+                        else:
+                            st.warning(res_ex["msg"])
+                with ex2:
+                    sync_msg = "GitHub Sync ACTIVE (Reboot-Proof)" if is_github_sync_configured() else "GitHub Actions 24/7 SL Monitor Active · Cloud UI saves require GITHUB_TOKEN Secret"
+                    st.caption(f"0% Naked Rule Enforced · Auto SL 1.6x monitored every 30m · {sync_msg}")
+            payoff_svg = build_option_payoff_svg(op, theme)
+            render_html(
+                f'<div class="aq-card" style="margin-top:8px;margin-bottom:10px;">'
+                f'<div class="aq-card-hd"><span>Expiry Payoff Diagram ({esc(op["strategy"])} · Breakevens &amp; Max Loss Shield)</span>'
+                f'<span class="pill pill-g">CREDIT +{inr(op["net_credit_inr"])} · MAX LOSS -{inr(op["max_loss_inr"])}</span></div>'
+                f'{payoff_svg}</div>'
+            )
         else:
             gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event / Corp-Action Guard Blocked ({ev.get('action', 'Major Event')})"
             render_html(f'<div class="aq-alert"><span><strong>{esc(gate_msg)}:</strong> Option selling paused — Stay Flat.</span></div>')
@@ -770,17 +794,18 @@ def _render_options_desk(pools: dict[str, float]) -> None:
                 '<th class="num">Credit ₹</th><th class="num">SL 1.6x Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th>'
                 f'</tr></thead><tbody>{"".join(m_rows)}</tbody></table></div>'
             )
-            sq1, sq2 = st.columns([2.2, 1.5], gap="small")
-            with sq1:
-                sel_tid = st.selectbox("Select Open Option Trade to Square Off", [m["Trade_ID"] for m in mtm_list], key="sel_sq_tid")
-            with sq2:
-                st.write("")
-                if st.button("Square Off Selected Trade", key="btn_sq_opt", use_container_width=True):
-                    r_sq = close_option_paper_trade(sel_tid)
-                    if r_sq["ok"]:
-                        st.cache_data.clear()
-                        st.success(f"Closed {sel_tid} | Realized {r_sq['realized_inr']:+,.2f} ({r_sq['sync']['status']})")
-                        st.rerun()
+            if not is_client:
+                sq1, sq2 = st.columns([2.2, 1.5], gap="small")
+                with sq1:
+                    sel_tid = st.selectbox("Select Open Option Trade to Square Off", [m["Trade_ID"] for m in mtm_list], key="sel_sq_tid")
+                with sq2:
+                    st.write("")
+                    if st.button("Square Off Selected Trade", key="btn_sq_opt", use_container_width=True):
+                        r_sq = close_option_paper_trade(sel_tid)
+                        if r_sq["ok"]:
+                            st.cache_data.clear()
+                            st.success(f"Closed {sel_tid} | Realized {r_sq['realized_inr']:+,.2f} ({r_sq['sync']['status']})")
+                            st.rerun()
 
     else:
         lot_preview = " · ".join(f"{esc(k)}: <strong>{op['all_lots'].get(k, '--')}</strong>" for k in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX (BSE)", "LAURUSLABS"])
@@ -805,7 +830,7 @@ def _render_options_desk(pools: dict[str, float]) -> None:
         )
 
 
-def render_dashboard_body(theme_choice: str) -> None:
+def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
     theme = THEMES.get(theme_choice, THEMES["Obsidian Dark"])
     pools = load_funds_pools()
 
@@ -972,6 +997,52 @@ def render_dashboard_body(theme_choice: str) -> None:
             f'</div>'
         )
 
+        # Institutional Risk Scorecard + Dynamic Liquid Cash Yield + Client Audit Export
+        liq_info = compute_liquid_cash_overlay(nav_df, tot_idle, regime, nav)
+        mm_active = [a for a in evaluate_midmonth_stock_alerts(holdings, nav) if a["Flag"] != "OK"]
+        sc_card = compute_live_risk_scorecard(nav_df, hist_df)
+        mm_badge = f'<span class="pill pill-a">{len(mm_active)} MID-MONTH FLAG</span>' if mm_active else '<span class="pill pill-g">ALL 8 CLEAR</span>'
+        sc_c1, sc_c2 = st.columns([3.8, 1.3], gap="small")
+        with sc_c1:
+            render_html(
+                f'<div class="aq-card" style="margin-bottom:8px;">'
+                f'<div class="aq-card-hd"><span>Institutional Risk Scorecard &amp; Dynamic LiquidBees Yield (Pro-Forma 6.5%)</span>{mm_badge}</div>'
+                f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">'
+                f'<span class="aq-chip">5Y Audited: <strong>{sc_card["audit_5y_cagr"]:+.2f}% CAGR</strong> · Sharpe <strong>{sc_card["audit_5y_sharpe"]}</strong> · Calmar <strong>{sc_card["audit_5y_calmar"]}</strong> · MaxDD <strong class="neg">{sc_card["audit_5y_maxdd"]}%</strong></span>'
+                f'<span class="aq-chip">Live Desk: Realized <strong class="{"pos" if sc_card["realized_pnl_inr"]>=0 else "neg"}">{sc_card["realized_pnl_inr"]:+,.2f}</strong> · Win <strong>{sc_card["win_rate_pct"]}%</strong> · PF <strong>{sc_card["profit_factor"]}</strong> · Live DD <strong>{sc_card["live_maxdd_pct"]}%</strong></span>'
+                f'<span class="aq-chip">Idle Cash Sweep ({liq_info["idle_pct"]}%): <strong>{inr(liq_info["idle_cash_inr"])}</strong> · Est. 6.5% Yield <strong class="pos">+{inr(liq_info["monthly_est_inr"])}/mo</strong> (RISK-OFF: +{inr(liq_info["riskoff_monthly_inr"])}/mo)</span>'
+                f'</div></div>'
+            )
+        with sc_c2:
+            audit_html = build_client_audit_html(
+                as_of=as_of,
+                nav_inr=nav,
+                start_cap_inr=float(meta.get("starting_capital", 200000.0)),
+                port_ret_pct=port_ret,
+                nifty_now=nifty_now,
+                nifty_ret_pct=nifty_ret,
+                alpha_pct=alpha,
+                regime=regime,
+                unalloc_cash_inr=tot_idle,
+                holdings=holdings,
+                order_book_df=ob_df,
+                hist_df=hist_df,
+                scorecard=sc_card,
+                liquid_info=liq_info,
+                opt_cap_inr=pools["options_hedged_inr"],
+                opt_realized_inr=opt_realized_all,
+            )
+            st.download_button(
+                "📄 Client Audit Statement (.html/PDF)",
+                data=audit_html.encode("utf-8"),
+                file_name=f"AlgoQuant_Client_Audit_{as_of}.html",
+                mime="text/html",
+                use_container_width=True,
+                key="btn_dl_audit_html",
+            )
+            if not is_client:
+                st.caption("Share Read-Only Link: add `?view=client` to URL")
+
         col_watch, col_main = st.columns([1.0, 4.1], gap="small")
         with col_watch:
             watch_rows_html = []
@@ -1005,71 +1076,230 @@ def render_dashboard_body(theme_choice: str) -> None:
             _render_positions_table(holdings)
 
         elif a_idx == 1:  # Stocks (Cash)
-            sub_opts = [f"Positions ({len(holdings)})", f"Sectors ({len(sec_df)})", f"Closed Trades ({len(hist_df)})", "Rules & Costing"]
+            sub_opts = [
+                f"Positions ({len(holdings)})",
+                "Mid-Month Guard",
+                "Risk, Beta & Events",
+                "Stress Test & Sizer",
+                f"Sectors ({len(sec_df)})",
+                f"Closed Trades ({len(hist_df)})",
+                "Rules & Costing",
+            ]
             s_lbl = pill_selector("StocksSub", sub_opts, key="aq_stk_pill", default_idx=0)
-            s_i = sub_opts.index(s_lbl)
-            if s_i == 0:
+            if s_lbl.startswith("Positions"):
                 _render_positions_table(holdings)
-                with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=(days_left == 0)):
-                    st.caption(
-                        f"Now: {ist_now().strftime('%d-%b %H:%M IST')} | Client-Audit Live Timing: NSE closes at 3:30 PM -> Orders execute inside LIVE market hours "
-                        "(3:25–3:29 PM IST, before closing bell) with exact live Angel IST fill timestamps. "
-                        "Windows Guardian auto-runs 15:25:10 IST + Cloud Guardian backup runs 15:28+ IST (ya aap PIN dalkar yahan se 1-click execute kar sakte hain)."
-                    )
-                    rc1, rc2, rc3, rc4 = st.columns([1.2, 1.2, 1.2, 1.2], gap="small")
-                    with rc1:
-                        if st.button("👁️ Preview Basket", key="btn_preview_reb", use_container_width=True):
-                            with st.spinner("Scanning FPI 150 Top-8..."):
-                                st.session_state["aq_reb_preview"] = preview_rebalance()
-                    with rc2:
-                        ord_win = st.selectbox("Window", ["3:25 Market", "3:31 CAS Limit", "3:50 Post-Close"], key="sel_ord_win", label_visibility="collapsed")
-                    with rc3:
-                        pin_in = st.text_input("Safety Lock PIN", type="password", placeholder="PIN (default 5180)", key="inp_reb_pin", label_visibility="collapsed")
-                    with rc4:
-                        expected_pin = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
-                        if st.button("⚡ Execute Paper Rebalance", key="btn_exec_reb", use_container_width=True):
-                            if pin_in.strip() != expected_pin:
-                                st.error("Wrong Safety Lock PIN! Unintentional rebalance blocked.")
+                if not is_client:
+                    with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=(days_left == 0)):
+                        st.caption(
+                            f"Now: {ist_now().strftime('%d-%b %H:%M IST')} | Client-Audit Live Timing: NSE closes at 3:30 PM -> Orders execute inside LIVE market hours "
+                            "(3:25–3:29 PM IST, before closing bell) with exact live Angel IST fill timestamps. "
+                            "Windows Guardian auto-runs 15:25:10 IST + Cloud Guardian backup runs 15:28+ IST (ya aap PIN dalkar yahan se 1-click execute kar sakte hain)."
+                        )
+                        rc1, rc2, rc3, rc4 = st.columns([1.2, 1.2, 1.2, 1.2], gap="small")
+                        with rc1:
+                            if st.button("👁️ Preview Basket", key="btn_preview_reb", use_container_width=True):
+                                with st.spinner("Scanning FPI 150 Top-8..."):
+                                    st.session_state["aq_reb_preview"] = preview_rebalance()
+                        with rc2:
+                            ord_win = st.selectbox("Window", ["3:25 Market", "3:31 CAS Limit", "3:50 Post-Close"], key="sel_ord_win", label_visibility="collapsed")
+                        with rc3:
+                            pin_in = st.text_input("Safety Lock PIN", type="password", placeholder="PIN (default 5180)", key="inp_reb_pin", label_visibility="collapsed")
+                        with rc4:
+                            expected_pin = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
+                            if st.button("⚡ Execute Paper Rebalance", key="btn_exec_reb", use_container_width=True):
+                                if pin_in.strip() != expected_pin:
+                                    st.error("Wrong Safety Lock PIN! Unintentional rebalance blocked.")
+                                else:
+                                    with st.spinner("Executing FPI 150 rebalance + GitHub sync..."):
+                                        r_exec = rebalance_portfolio(sync_github=True, force=False, require_date=(rebal_dt if days_left == 0 else None))
+                                        if r_exec.get("skipped"):
+                                            st.warning(r_exec.get("reason") or f"Already rebalanced for {r_exec['rebalance_date']}.")
+                                        else:
+                                            st.session_state.pop("aq_reb_preview", None)
+                                            st.cache_data.clear()
+                                            if is_telegram_configured():
+                                                send_telegram_alert(f"🔄 Manual Rebalance Done ({r_exec['rebalance_date']}): Sold {r_exec['sold']} | Bought {r_exec['bought']}")
+                                            st.success(f"Rebalanced ({r_exec['rebalance_date']}) | Sold: {r_exec['sold']} | Bought: {r_exec['bought']} | Sync: {r_exec.get('sync', {}).get('status', 'LOCAL')}")
+                                            st.rerun()
+
+                        tc1, tc2 = st.columns([1.4, 2.6], gap="small")
+                        with tc1:
+                            if st.button("📲 Test Telegram Alert", key="btn_tg_test", disabled=not is_telegram_configured(), use_container_width=True):
+                                tg_res = send_telegram_alert(f"✅ Algo Quant Terminal Alert Active ({ist_now().strftime('%d-%b %H:%M IST')}) — Angel: {'ON' if is_angel_configured() else 'OFF'}")
+                                st.success("Telegram sent!") if tg_res.get("ok") else st.error(tg_res.get("reason"))
+                        with tc2:
+                            st.caption(
+                                f"Angel SmartAPI: {'CONNECTED ✅' if is_angel_configured() else 'NOT SET'} · "
+                                f"Telegram Bot: {'CONNECTED ✅' if is_telegram_configured() else 'NOT SET'} · "
+                                f"Real-Money Orders: {'ARMED' if get_runtime_secrets().get('ENABLE_LIVE_ORDERS')=='YES' else 'SAFETY LOCKED (Dry-Run)'}"
+                            )
+
+                        pv = st.session_state.get("aq_reb_preview")
+                        if pv:
+                            b_lines = " | ".join(f"{b['Side']} {b['Symbol']} x{b['Est_Qty']} @ ₹{b['Est_Px']:,.2f}" for b in pv.get("basket", [])) or "Zero orders (portfolio already aligned)"
+                            w_mode = "CAS_LIMIT_336" if "3:31" in ord_win else ("POSTCLOSE_350" if "3:50" in ord_win else "MARKET_325")
+                            tk_res = prepare_angel_cnc_orders(pv.get("basket", []), mode=w_mode, pin_ok=(pin_in.strip() == expected_pin), live_confirm=False) if is_angel_configured() else None
+                            cas_note = f" | Angel CNC Tickets Ready: {len(tk_res['tickets'])} ({tk_res['mode']})" if tk_res else ""
+                            st.info(
+                                f"**Dry-Run Preview ({pv['as_of']} · {pv['regime']})**\n\n"
+                                f"- **Keep (No Churn):** {', '.join(pv['keep']) or 'None'}\n"
+                                f"- **SELL (Exit):** {', '.join(pv['sell']) or 'None'}\n"
+                                f"- **BUY (Enter):** {', '.join(pv['buy']) or 'None'}\n"
+                                f"- **Swept Idle Cash Re-investable:** ₹{pv['freed_idle_inr']:,.2f}\n"
+                                f"- **Broker Basket ({ord_win}):** {b_lines}{cas_note}"
+                            )
+            elif s_lbl == "Mid-Month Guard":
+                mm_rows = evaluate_midmonth_stock_alerts(holdings, nav)
+                m_trs = [
+                    f'<tr><td><strong>{esc(r["Symbol"])}</strong></td>'
+                    f'<td class="num">{r["Weight_Pct"]:.1f}%</td>'
+                    f'<td class="num"><span class="{"pos" if r["PnL_Pct"]>=0 else "neg"}">{r["PnL_Pct"]:+.2f}%</span></td>'
+                    f'<td class="num"><span class="{"pos" if r["Day_Pct"]>=0 else "neg"}">{r["Day_Pct"]:+.2f}%</span></td>'
+                    f'<td class="num">{r["Dist_E200"]:+.2f}%</td>'
+                    f'<td><span class="pill {esc(r["Severity"])}">{esc(r["Flag"])}</span></td>'
+                    f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(r["Note"])} · <strong>{esc(r["Action_Hint"])}</strong></td></tr>'
+                    for r in mm_rows
+                ]
+                render_html(
+                    '<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-amber);">'
+                    '<div class="aq-card-hd"><span>🛡️ Mid-Month News Shock, Trend-Break &amp; Spike Profit Watchdog</span><span class="pill pill-g">AUTO TELEGRAM ALERT</span></div>'
+                    '<div style="font-size:12px;color:var(--aq-muted);line-height:1.6;">'
+                    '<strong>5Y Empirical Proof (FPI 150):</strong> Blind <code>-10% SL</code> (28.75% CAGR) ya <code>+15% Profit Cap</code> (25.20% CAGR) momentum winners ko jaldi bechkar CAGR kam karte hain vs Pure Monthly (<strong>32.46% CAGR</strong>). '
+                    'Sirf <strong>Close &lt; EMA200 Emergency Cut (32.15% CAGR)</strong> ya <strong>+20% Spike 50%-Trim (Min MaxDD -13.48%)</strong> alpha bachate hain — niche se PIN ke saath kabhi bhi Trim/Exit kar sakte hain.'
+                    '</div></div>'
+                    '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
+                    '<th>Symbol</th><th class="num">Slot Wt</th><th class="num">Since Entry</th><th class="num">Day %</th>'
+                    '<th class="num">vs EMA200</th><th>Watchdog Flag</th><th>Trigger &amp; Recommended Action</th>'
+                    f'</tr></thead><tbody>{"".join(m_trs)}</tbody></table></div>'
+                )
+                if not is_client and holdings:
+                    with st.expander("⚡ PIN-Gated Mid-Month Book / Emergency Exit Desk (Individual Stock)", expanded=False):
+                        mc1, mc2, mc3, mc4 = st.columns([1.2, 1.4, 1.6, 1.0], gap="small")
+                        with mc1:
+                            mm_sym = st.selectbox("Holding", [h["Symbol"] for h in holdings], key="sel_mm_sym")
+                        with mc2:
+                            mm_act = st.selectbox("Action", ["TRIM_50 (Book Half Spike)", "EXIT_100 (Emergency Full Cut)"], key="sel_mm_act")
+                        with mc3:
+                            mm_why = st.text_input("Audit Reason", placeholder="e.g. News Shock / +20% Profit Book", key="inp_mm_why")
+                        with mc4:
+                            mm_pin = st.text_input("PIN", type="password", placeholder="PIN 5180", key="inp_mm_pin")
+                        expected_pin_mm = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
+                        if st.button("Execute Mid-Month Order -> Cash Ledger", key="btn_exec_mm", use_container_width=True):
+                            if mm_pin.strip() != expected_pin_mm:
+                                st.error("Wrong Safety Lock PIN!")
                             else:
-                                with st.spinner("Executing FPI 150 rebalance + GitHub sync..."):
-                                    r_exec = rebalance_portfolio(sync_github=True, force=False, require_date=(rebal_dt if days_left == 0 else None))
-                                    if r_exec.get("skipped"):
-                                        st.warning(r_exec.get("reason") or f"Already rebalanced for {r_exec['rebalance_date']}.")
+                                mode_code = "TRIM_50" if mm_act.startswith("TRIM_50") else "EXIT_100"
+                                with st.spinner(f"Executing {mode_code} on {mm_sym}..."):
+                                    res_mm = execute_midmonth_stock_action(mm_sym, mode=mode_code, reason_note=mm_why, sync_github=True)
+                                    if not res_mm.get("ok"):
+                                        st.warning(res_mm.get("msg"))
                                     else:
-                                        st.session_state.pop("aq_reb_preview", None)
                                         st.cache_data.clear()
                                         if is_telegram_configured():
-                                            send_telegram_alert(f"🔄 Manual Rebalance Done ({r_exec['rebalance_date']}): Sold {r_exec['sold']} | Bought {r_exec['bought']}")
-                                        st.success(f"Rebalanced ({r_exec['rebalance_date']}) | Sold: {r_exec['sold']} | Bought: {r_exec['bought']} | Sync: {r_exec.get('sync', {}).get('status', 'LOCAL')}")
+                                            send_telegram_alert(
+                                                f"⚡ Mid-Month {mode_code}: {mm_sym} x{res_mm['qty_sold']} @ ₹{res_mm['price']:,.2f} | "
+                                                f"Realized ₹{res_mm['realized_pnl']:+,.2f} ({res_mm['ret_pct']:+.2f}%)"
+                                            )
+                                        st.success(f"Executed {mode_code} {mm_sym} x{res_mm['qty_sold']} @ ₹{res_mm['price']:,.2f} | Realized ₹{res_mm['realized_pnl']:+,.2f} | Sync: {(res_mm.get('sync') or {}).get('status', 'LOCAL')}")
                                         st.rerun()
+            elif s_lbl == "Risk, Beta & Events":
+                w_items = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 4)) for h in holdings)
+                ce_data = cached_corr_and_events(tuple(h["Symbol"] for h in holdings), w_items)
+                liq_info = compute_liquid_cash_overlay(nav_df, tot_idle, regime, nav)
+                r1, r2, r3 = st.columns(3, gap="small")
+                with r1:
+                    corr_cls = "pill-g" if ce_data["avg_pairwise_corr"] < 0.35 else ("pill-a" if ce_data["avg_pairwise_corr"] < 0.55 else "pill-r")
+                    render_html(
+                        f'<div class="aq-card"><div class="aq-card-hd"><span>Portfolio Beta &amp; Diversification</span><span class="pill {corr_cls}">AVG CORR {ce_data["avg_pairwise_corr"]}</span></div>'
+                        f'<div class="aq-watch-row"><span>Weighted Portfolio Beta vs NIFTY</span><strong>{ce_data["port_beta"]}×</strong></div>'
+                        f'<div class="aq-watch-row"><span>High-Corr Pairs (&ge; 0.50)</span><strong>{len(ce_data["high_pairs"])}</strong></div>'
+                        + "".join(f'<div class="aq-watch-row"><span>{esc(p["pair"])}</span><span class="pill pill-a">{p["corr"]}</span></div>' for p in ce_data["high_pairs"][:3])
+                        + '</div>'
+                    )
+                with r2:
+                    render_html(
+                        f'<div class="aq-card"><div class="aq-card-hd"><span>Dynamic LIQUIDBEES Yield Overlay</span><span class="pill pill-g">{liq_info["annual_rate_pct"]}% P.A.</span></div>'
+                        f'<div class="aq-watch-row"><span>Idle Cash Base ({liq_info["idle_pct"]}%)</span><strong>{inr(liq_info["idle_cash_inr"])}</strong></div>'
+                        f'<div class="aq-watch-row"><span>Accrued Liquid Est. ({liq_info["days_tracked"]}d)</span><strong class="pos">+{inr(liq_info["accrued_inr"])}</strong></div>'
+                        f'<div class="aq-watch-row"><span>Monthly Idle Interest Est.</span><strong class="pos">+{inr(liq_info["monthly_est_inr"])}/mo</strong></div>'
+                        f'<div class="aq-watch-row"><span>Full RISK-OFF Defensive Yield</span><strong class="pos">+{inr(liq_info["riskoff_monthly_inr"])}/mo</strong></div>'
+                        f'</div>'
+                    )
+                with r3:
+                    ev_list = ce_data.get("events_14d", [])
+                    ev_html = "".join(
+                        f'<div class="aq-watch-row"><span><strong>{esc(e["Symbol"])}</strong> · {esc(e["Event"][:28])}</span><span class="pill {"pill-r" if e["Impact"]=="HIGH_BLOCK" else "pill-a"}">{esc(e["Date"])} ({e["Days_Left"]}d)</span></div>'
+                        for e in ev_list[:5]
+                    ) or '<div style="font-size:12px;color:var(--aq-muted);padding-top:6px;">No held-stock quarterly results or ex-dividend dates flagged in the next 14 days.</div>'
+                    render_html(f'<div class="aq-card"><div class="aq-card-hd"><span>Held-Stock Earnings &amp; Corp Calendar</span><span class="pill pill-n">14D–21D</span></div>{ev_html}</div>')
 
-                    tc1, tc2 = st.columns([1.4, 2.6], gap="small")
-                    with tc1:
-                        if st.button("📲 Test Telegram Alert", key="btn_tg_test", disabled=not is_telegram_configured(), use_container_width=True):
-                            tg_res = send_telegram_alert(f"✅ Algo Quant Terminal Alert Active ({ist_now().strftime('%d-%b %H:%M IST')}) — Angel: {'ON' if is_angel_configured() else 'OFF'}")
-                            st.success("Telegram sent!") if tg_res.get("ok") else st.error(tg_res.get("reason"))
-                    with tc2:
-                        st.caption(
-                            f"Angel SmartAPI: {'CONNECTED ✅' if is_angel_configured() else 'NOT SET'} · "
-                            f"Telegram Bot: {'CONNECTED ✅' if is_telegram_configured() else 'NOT SET'} · "
-                            f"Real-Money Orders: {'ARMED' if get_runtime_secrets().get('ENABLE_LIVE_ORDERS')=='YES' else 'SAFETY LOCKED (Dry-Run)'}"
-                        )
-
-                    pv = st.session_state.get("aq_reb_preview")
-                    if pv:
-                        b_lines = " | ".join(f"{b['Side']} {b['Symbol']} x{b['Est_Qty']} @ ₹{b['Est_Px']:,.2f}" for b in pv.get("basket", [])) or "Zero orders (portfolio already aligned)"
-                        w_mode = "CAS_LIMIT_336" if "3:31" in ord_win else ("POSTCLOSE_350" if "3:50" in ord_win else "MARKET_325")
-                        tk_res = prepare_angel_cnc_orders(pv.get("basket", []), mode=w_mode, pin_ok=(pin_in.strip() == expected_pin), live_confirm=False) if is_angel_configured() else None
-                        cas_note = f" | Angel CNC Tickets Ready: {len(tk_res['tickets'])} ({tk_res['mode']})" if tk_res else ""
-                        st.info(
-                            f"**Dry-Run Preview ({pv['as_of']} · {pv['regime']})**\n\n"
-                            f"- **Keep (No Churn):** {', '.join(pv['keep']) or 'None'}\n"
-                            f"- **SELL (Exit):** {', '.join(pv['sell']) or 'None'}\n"
-                            f"- **BUY (Enter):** {', '.join(pv['buy']) or 'None'}\n"
-                            f"- **Swept Idle Cash Re-investable:** ₹{pv['freed_idle_inr']:,.2f}\n"
-                            f"- **Broker Basket ({ord_win}):** {b_lines}{cas_note}"
-                        )
-            elif s_i == 1:
+                cm_df = ce_data.get("corr_matrix")
+                if cm_df is not None and not cm_df.empty:
+                    c_cols = list(cm_df.columns)
+                    th_c = "".join(f'<th class="num">{esc(c)}</th>' for c in c_cols)
+                    tb_c = []
+                    for r_s in c_cols:
+                        tds = []
+                        for c_s in c_cols:
+                            val = float(cm_df.loc[r_s, c_s])
+                            cls = "neg" if (r_s != c_s and val >= 0.60) else ("pos" if val <= 0.15 else "")
+                            tds.append(f'<td class="num {cls}">{val:.2f}</td>')
+                        beta_s = ce_data["betas"].get(r_s, "--")
+                        tb_c.append(f'<tr><td><strong>{esc(r_s)}</strong> <span style="color:var(--aq-muted);font-size:10.5px;">(β {beta_s})</span></td>{"".join(tds)}</tr>')
+                    render_html(f'<div class="aq-tbl-wrap" style="margin-top:10px;"><table class="aq-tbl"><thead><tr><th>6M Daily Correlation &amp; Beta</th>{th_c}</tr></thead><tbody>{"".join(tb_c)}</tbody></table></div>')
+            elif s_lbl == "Stress Test & Sizer":
+                bench = load_stress_benchmarks()
+                eps = bench.get("episodes", [])
+                ep_rows = "".join(
+                    f'<tr><td><strong>{esc(e["episode"])}</strong></td><td>{esc(e["start"])} → {esc(e["end"])}</td>'
+                    f'<td class="num"><span class="{"pos" if e["port_ret_pct"]>=0 else "neg"}">{e["port_ret_pct"]:+.2f}%</span></td>'
+                    f'<td class="num"><span class="{"pos" if e["nifty_ret_pct"]>=0 else "neg"}">{e["nifty_ret_pct"]:+.2f}%</span></td>'
+                    f'<td class="num neg">{e["port_maxdd_pct"]:.2f}%</td><td class="num neg">{e["nifty_maxdd_pct"]:.2f}%</td>'
+                    f'<td class="num"><span class="pill {"pill-g" if e["alpha_pct"]>=0 else "pill-r"}">{e["alpha_pct"]:+.2f}%</span></td></tr>'
+                    for e in eps
+                )
+                mm_ab = bench.get("midmonth_ablation", [])
+                ab_rows = "".join(
+                    f'<tr><td><strong>{esc(a["rule"])}</strong></td><td class="num pos">{a["cagr_pct"]:+.2f}%</td>'
+                    f'<td class="num neg">{a["max_dd_pct"]:.2f}%</td><td class="num">{a["sharpe"]:.2f}</td>'
+                    f'<td class="num">{a["calmar"]:.2f}</td><td class="num">{a["worst_12m_pct"]:+.2f}%</td>'
+                    f'<td class="num">{a["mid_exits"]}</td><td><span class="pill pill-n">{esc(a["verdict"])}</span></td></tr>'
+                    for a in mm_ab
+                )
+                render_html(
+                    '<div class="aq-card" style="margin-bottom:10px;"><div class="aq-card-hd"><span>1. Verified 5Y Market Crash &amp; Volatility Stress Tests (FPI 150)</span><span class="pill pill-g">ACTUAL BACKTEST DATA</span></div></div>'
+                    '<div class="aq-tbl-wrap" style="margin-bottom:12px;"><table class="aq-tbl"><thead><tr>'
+                    '<th>Market Episode</th><th>Window</th><th class="num">FPI 150 Port %</th><th class="num">NIFTY 50 %</th>'
+                    '<th class="num">Port MaxDD</th><th class="num">NIFTY MaxDD</th><th class="num">Alpha</th>'
+                    f'</tr></thead><tbody>{ep_rows}</tbody></table></div>'
+                    '<div class="aq-tbl-wrap" style="margin-bottom:14px;"><table class="aq-tbl"><thead><tr>'
+                    '<th>Mid-Month Exit / Profit Rule Backtest (2022–2026)</th><th class="num">Post-Tax CAGR</th><th class="num">MaxDD</th>'
+                    '<th class="num">Sharpe</th><th class="num">Calmar</th><th class="num">Worst 12M</th><th class="num">Exits</th><th>Quant Verdict</th>'
+                    f'</tr></thead><tbody>{ab_rows}</tbody></table></div>'
+                )
+                sz1, sz2 = st.columns([1.8, 1.8], gap="small")
+                with sz1:
+                    client_cash = st.number_input("2. Client Stocks (Cash) Ticket Size ₹", min_value=100000.0, max_value=100000000.0, step=100000.0, value=1000000.0, key="inp_sizer_cash")
+                with sz2:
+                    client_opt = st.number_input("Scaled Hedged Options Pool ₹ (0% Naked)", min_value=0.0, max_value=100000000.0, step=200000.0, value=float(client_cash * 2.0), key="inp_sizer_opt")
+                sim_opt = cached_opt_plan("NIFTY", 5)
+                sim = simulate_client_capital(client_cash, holdings, client_opt, sim_opt)
+                sz_trs = "".join(
+                    f'<tr><td><strong>{esc(r["Symbol"])}</strong></td><td class="num">{inr(r["LTP"])}</td><td class="num"><strong>{r["Qty"]}</strong></td>'
+                    f'<td class="num">{inr(r["Deployed_INR"])}</td><td class="num">{inr(r["Est_Charges_INR"])}</td><td class="num">{inr(r["Idle_INR"])}</td></tr>'
+                    for r in sim["rows"]
+                )
+                render_html(
+                    f'<div class="aq-kpi-grid" style="margin-top:6px;">'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Simulated Cash Deployment</div><div class="aq-kpi-val">{inr(sim["deployed_inr"])}</div><div class="aq-kpi-sub pos">{sim["deploy_pct"]}% deployed · Fee {inr(sim["charges_inr"])}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Cash + LiquidBees Yield</div><div class="aq-kpi-val">{inr(sim["idle_inr"])}</div><div class="aq-kpi-sub pos">Est. +{inr(sim["liquid_yr_inr"])}/yr @ 6.5%</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled NIFTY Option Lots</div><div class="aq-kpi-val">{sim["opt_lots"]} Lots</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Margin {inr(sim["opt_margin_used_inr"])} · {esc(sim["opt_strategy"])}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled Weekly Hedged Credit</div><div class="aq-kpi-val pos">{inr(sim["opt_weekly_credit_inr"])}</div><div class="aq-kpi-sub neg">Hard Max Loss {inr(sim["opt_max_loss_inr"])}</div></div>'
+                    f'</div>'
+                    '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr><th>Top-8 Stock</th><th class="num">LTP</th><th class="num">Exact CNC Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th></tr></thead>'
+                    f'<tbody>{sz_trs}</tbody></table></div>'
+                )
+            elif s_lbl.startswith("Sectors"):
                 scards = []
                 for _, sr in sec_df.iterrows():
                     is_lead = str(sr["Status"]) == "LEADING"
@@ -1082,7 +1312,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                         f'</div>'
                     )
                 render_html(f'<div class="aq-sec-grid" style="margin-top:8px;">{"".join(scards)}</div>')
-            elif s_i == 2:
+            elif s_lbl.startswith("Closed Trades"):
                 if hist_df.empty:
                     render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No closed stock positions yet.</div>')
                 else:
@@ -1106,7 +1336,7 @@ def render_dashboard_body(theme_choice: str) -> None:
                 )
 
         elif a_idx == 2:  # Options (0% Naked)
-            _render_options_desk(pools)
+            _render_options_desk(pools, theme, is_client=is_client)
 
     # ==================== TAB 2: POSITIONS ====================
     elif p_idx == 2:
@@ -1142,13 +1372,13 @@ def render_dashboard_body(theme_choice: str) -> None:
         col_cash, col_opt = st.columns(2, gap="medium")
 
         with col_cash:
-            new_stk = st.number_input("1. Stocks (Cash FPI 150) Allocated Capital ₹", min_value=0.0, step=25000.0, value=float(pools["stocks_cash_inr"]), key="inp_stk")
+            new_stk = float(pools["stocks_cash_inr"]) if is_client else st.number_input("1. Stocks (Cash FPI 150) Allocated Capital ₹", min_value=0.0, step=25000.0, value=float(pools["stocks_cash_inr"]), key="inp_stk")
             realized_stk = float(hist_df["Realized_PnL_INR"].sum()) if not hist_df.empty and "Realized_PnL_INR" in hist_df.columns else 0.0
             render_html(
                 f'<div class="aq-card" style="margin-top:8px;">'
                 f'<div class="aq-card-hd"><span>Stocks (Cash) Ledger Breakdown</span><span class="pill pill-g">FPI 150 CNC</span></div>'
                 f'<div class="aq-watch-row"><span>Allocated Capital Pool</span><strong>{inr(new_stk)}</strong></div>'
-                f'<div class="aq-watch-row"><span>Deployed in 8 Holdings</span><strong>{inr(tot_stock)}</strong></div>'
+                f'<div class="aq-watch-row"><span>Deployed in {len(holdings)} Holdings</span><strong>{inr(tot_stock)}</strong></div>'
                 f'<div class="aq-watch-row"><span>Idle Cash Balance</span><strong class="pos">{inr(tot_idle)}</strong></div>'
                 f'<div class="aq-watch-row"><span>Unrealized + Realized P&amp;L</span><strong class="{"pos" if (nav_pnl+realized_stk)>=0 else "neg"}">{nav_pnl+realized_stk:+,.2f}</strong></div>'
                 f'<div class="aq-watch-row"><span>CNC Charges Paid</span><strong>{inr(tot_cost)}</strong></div>'
@@ -1158,7 +1388,7 @@ def render_dashboard_body(theme_choice: str) -> None:
             )
 
         with col_opt:
-            new_opt = st.number_input("2. Options (0% Naked Hedged) Allocated Capital ₹", min_value=0.0, step=25000.0, value=float(pools["options_hedged_inr"]), key="inp_opt")
+            new_opt = float(pools["options_hedged_inr"]) if is_client else st.number_input("2. Options (0% Naked Hedged) Allocated Capital ₹", min_value=0.0, step=25000.0, value=float(pools["options_hedged_inr"]), key="inp_opt")
             opt_used = float(opt_ledger_df[opt_ledger_df["Status"] == "OPEN"]["Margin_Used_INR"].sum()) if not opt_ledger_df.empty and "Status" in opt_ledger_df.columns else 0.0
             opt_realized = float(opt_ledger_df["Realized_PnL_INR"].sum()) if not opt_ledger_df.empty and "Realized_PnL_INR" in opt_ledger_df.columns else 0.0
             opt_free = max(0.0, float(new_opt) - opt_used)
@@ -1175,15 +1405,16 @@ def render_dashboard_body(theme_choice: str) -> None:
                 f'</div></div>'
             )
 
-        updated_pools = {"stocks_cash_inr": float(new_stk), "options_hedged_inr": float(new_opt)}
-        sync_badge = "GITHUB_SYNCED (Permanent Cloud Persistence)" if is_github_sync_configured() else "LOCAL_ONLY (Add GITHUB_TOKEN in Streamlit Secrets for Cloud Reboot Persistence)"
-        if updated_pools != pools:
-            st.session_state["aq_pools"] = updated_pools
-            payload = json.dumps({**updated_pools, "notes": "Strict capital isolation: Stocks Cash FPI 150 and Hedged Options pools & ledgers never mix."}, indent=2)
-            res_sync = save_repo_file("backtests/funds_allocation.json", payload, f"Update capital pools: Cash={int(new_stk)}, Opt={int(new_opt)}")
-            st.info(f"Pool Save Status: {res_sync['status']}")
-        else:
-            st.caption(f"Persistence Mode: {sync_badge}")
+        if not is_client:
+            updated_pools = {"stocks_cash_inr": float(new_stk), "options_hedged_inr": float(new_opt)}
+            sync_badge = "GITHUB_SYNCED (Permanent Cloud Persistence)" if is_github_sync_configured() else "LOCAL_ONLY (Add GITHUB_TOKEN in Streamlit Secrets for Cloud Reboot Persistence)"
+            if updated_pools != pools:
+                st.session_state["aq_pools"] = updated_pools
+                payload = json.dumps({**updated_pools, "notes": "Strict capital isolation: Stocks Cash FPI 150 and Hedged Options pools & ledgers never mix."}, indent=2)
+                res_sync = save_repo_file("backtests/funds_allocation.json", payload, f"Update capital pools: Cash={int(new_stk)}, Opt={int(new_opt)}")
+                st.info(f"Pool Save Status: {res_sync['status']}")
+            else:
+                st.caption(f"Persistence Mode: {sync_badge}")
 
 
 def main() -> None:
@@ -1191,16 +1422,23 @@ def main() -> None:
         st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
         return
 
+    try:
+        view_param = str(st.query_params.get("view", "")).strip().lower()
+    except Exception:
+        view_param = ""
+    is_client = view_param == "client"
+
     active_theme = st.session_state.get("aq_theme_pill") or "Obsidian Dark"
     t = inject_theme_css(active_theme)
 
     c_brand, c_th, c_auto, c_rf = st.columns([2.5, 5.2, 0.85, 0.85], gap="small")
     with c_brand:
+        sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         render_html(
             f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
             f'<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
             f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal</div>'
-            f'<div style="font-size:11px;color:{t["muted"]};">Stocks Cash · Hedged Options</div></div>'
+            f'<div style="font-size:11px;color:{t["muted"]};">{sub_badge}</div></div>'
             f'</div>'
         )
     with c_th:
@@ -1214,11 +1452,11 @@ def main() -> None:
     if auto_live and hasattr(st, "fragment"):
         @st.fragment(run_every=60)
         def _live_frag() -> None:
-            render_dashboard_body(theme_choice)
+            render_dashboard_body(theme_choice, is_client=is_client)
 
         _live_frag()
     else:
-        render_dashboard_body(theme_choice)
+        render_dashboard_body(theme_choice, is_client=is_client)
 
 
 if __name__ == "__main__":

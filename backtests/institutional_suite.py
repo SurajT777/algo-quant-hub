@@ -1,0 +1,615 @@
+"""Institutional Quant Analytics, Mid-Month Risk Guard, Client Sizer & Reporting.
+
+Provides zero-bloat backend helpers for:
+1. Mid-Month Crash / Trend-Break / Parabolic Spike Watchdog + PIN-gated Trim/Exit.
+2. Dynamic Idle/Defensive Cash (`LIQUIDBEES` 6.5% p.a.) Yield Overlay.
+3. Live Risk Scorecard (Beta, Win Rate, Profit Factor, Sharpe/Sortino/Calmar benchmarks).
+4. Holdings Pairwise Correlation Matrix + 14-Day Corporate/Earnings Calendar.
+5. Client Capital Scaling Simulator (`₹2L -> ₹1Cr`) across Cash FPI 150 + Hedged Options.
+6. Option Spread Expiry Payoff SVG & Printable Institutional Client Audit Statement.
+"""
+
+from datetime import date, datetime, timedelta
+import html
+import json
+import math
+from pathlib import Path
+import sys
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backtests.cloud_state import save_repo_files_batch
+from backtests.nse_calendar import assess_stock_corporate_events, ist_now, ist_today
+from backtests.paper_tracker import (
+    CDSL_DP_CHARGE_INR,
+    HISTORY_CSV,
+    LEDGER_CSV,
+    META_JSON,
+    NAV_CSV,
+    ORDER_BOOK_CSV,
+    SIGNAL_CSV,
+    SECTOR_CSV,
+    _append_orders,
+    _load_meta,
+    _save_meta,
+    fetch_latest_closes,
+    get_mtm_snapshot,
+)
+from backtests.swing_momentum_5y_audit import CNC_PROFILE
+
+
+STRESS_JSON = ROOT / "backtests" / "stress_benchmarks.json"
+
+
+def evaluate_midmonth_stock_alerts(holdings: list[dict], equity_inr: float) -> list[dict]:
+    """Flag intra-month Trend Breaks, Severe News Drops, and Parabolic Spike Zones."""
+    alerts: list[dict] = []
+    tot_eq = max(1.0, float(equity_inr))
+    for h in holdings:
+        sym = str(h["Symbol"])
+        pnl_pct = float(h.get("PnL_Pct", 0.0))
+        day_pct = float(h.get("Day_Pct", 0.0))
+        dist_e200 = float(h.get("Dist_E200", 0.0))
+        wt_pct = (float(h.get("Value", 0.0)) / tot_eq) * 100.0
+
+        flag = "OK"
+        severity = "pill-g"
+        note = "Normal trend posture"
+        action_hint = "Hold till Month-End"
+
+        if dist_e200 < 0.0:
+            flag = "TREND BREAK"
+            severity = "pill-r"
+            note = f"Close {dist_e200:+.1f}% below EMA200"
+            action_hint = "Emergency Exit candidate (5Y EMA200 cut rule)"
+        elif pnl_pct <= -10.0 or day_pct <= -5.0:
+            flag = "CRASH ALERT"
+            severity = "pill-r"
+            note = f"Entry {pnl_pct:+.1f}% | Day {day_pct:+.1f}%"
+            action_hint = "Check news/results — Review Cut/Hedge"
+        elif pnl_pct >= 18.0 or wt_pct >= 16.5:
+            flag = "SPIKE TRIM"
+            severity = "pill-a"
+            note = f"Gain {pnl_pct:+.1f}% | Weight {wt_pct:.1f}%"
+            action_hint = "Optional 50% Profit Lock -> Cash/LiquidBees"
+
+        alerts.append({
+            "Symbol": sym,
+            "Flag": flag,
+            "Severity": severity,
+            "Weight_Pct": round(wt_pct, 1),
+            "PnL_Pct": round(pnl_pct, 2),
+            "Day_Pct": round(day_pct, 2),
+            "Dist_E200": round(dist_e200, 2),
+            "Note": note,
+            "Action_Hint": action_hint,
+        })
+    return alerts
+
+
+def execute_midmonth_stock_action(
+    symbol: str,
+    mode: str = "TRIM_50",
+    reason_note: str = "",
+    sync_github: bool = True,
+) -> dict:
+    """PIN-gated mid-month Trim (50%) or Emergency Full Exit (100%) to Cash."""
+    if not LEDGER_CSV.exists():
+        return {"ok": False, "msg": "paper_ledger.csv missing."}
+    ledger_df = pd.read_csv(LEDGER_CSV)
+    mask = (ledger_df["Symbol"] == symbol) & (ledger_df["Status"] == "OPEN")
+    if not mask.any():
+        return {"ok": False, "msg": f"{symbol} is not currently OPEN."}
+
+    idx = ledger_df.index[mask][0]
+    row = ledger_df.loc[idx]
+    qty_held = int(row["Qty"])
+    if qty_held <= 0:
+        return {"ok": False, "msg": f"{symbol} has 0 qty."}
+
+    if mode == "TRIM_50" and qty_held < 2:
+        return {"ok": False, "msg": f"{symbol} has only Qty=1 — use Emergency Full Exit (100%) instead."}
+
+    sell_qty = max(1, qty_held // 2) if mode == "TRIM_50" else qty_held
+    px_map = fetch_latest_closes([symbol])
+    px = float(px_map.get(symbol, ("", float("nan"), 0.0))[1])
+    if math.isnan(px) or px <= 0:
+        px = float(row["Entry_Price"])
+
+    gross_proc = sell_qty * px
+    sell_cost = CNC_PROFILE.compute_leg_cost(gross_proc, "sell")["total"] + CDSL_DP_CHARGE_INR
+    net_proc = max(0.0, gross_proc - sell_cost)
+
+    frac = sell_qty / qty_held
+    orig_entry_px = float(row["Entry_Price"])
+    orig_entry_chg = float(row["Entry_Charges_INR"])
+    orig_alloc = float(row["Slot_Alloc_INR"])
+    idle_in_row = float(row.get("Idle_Cash_INR", 0.0) or 0.0)
+
+    prop_buy_cost = round(orig_entry_chg * frac, 2)
+    cost_basis = sell_qty * orig_entry_px + prop_buy_cost
+    realized_pnl = net_proc - cost_basis
+    ret_pct = ((net_proc / cost_basis) - 1.0) * 100.0 if cost_basis > 0 else 0.0
+
+    default_reason = (
+        "Mid-Month 50% Profit Lock / Volatility Trim -> Cash"
+        if mode == "TRIM_50"
+        else "Mid-Month Emergency Full Exit (News/Risk Guard) -> Cash"
+    )
+    final_reason = reason_note.strip() or default_reason
+    ts_str = ist_now().strftime("%Y-%m-%d %H:%M:%S IST")
+    today_str = ist_today().strftime("%Y-%m-%d")
+
+    _append_orders([{
+        "Timestamp_IST": ts_str,
+        "Side": "SELL",
+        "Symbol": symbol,
+        "Industry": row.get("Industry", ""),
+        "Qty": int(sell_qty),
+        "Price_INR": round(px, 2),
+        "Gross_INR": round(gross_proc, 2),
+        "CNC_Charges_INR": round(sell_cost, 2),
+        "Net_INR": round(net_proc, 2),
+        "Status": "FILLED",
+        "Reason": final_reason,
+    }])
+
+    hist_row = pd.DataFrame([{
+        "Symbol": symbol,
+        "Industry": row.get("Industry", ""),
+        "Entry_Date": str(row["Entry_Date"])[:10],
+        "Exit_Date": today_str,
+        "Entry_Price": orig_entry_px,
+        "Exit_Price": round(px, 2),
+        "Qty": int(sell_qty),
+        "Total_Charges_INR": round(prop_buy_cost + sell_cost, 2),
+        "Realized_PnL_INR": round(realized_pnl, 2),
+        "Net_Ret_Pct": round(ret_pct, 2),
+        "Exit_Reason": final_reason,
+    }])
+    if HISTORY_CSV.exists():
+        old_h = pd.read_csv(HISTORY_CSV)
+        hist_row = pd.concat([old_h, hist_row], ignore_index=True)
+    hist_row.to_csv(HISTORY_CSV, index=False)
+
+    meta = _load_meta()
+    freed_cash = net_proc
+    if sell_qty >= qty_held:
+        freed_cash += idle_in_row
+        new_ledger = ledger_df.drop(index=idx).reset_index(drop=True)
+    else:
+        rem_qty = qty_held - sell_qty
+        rem_chg = round(orig_entry_chg - prop_buy_cost, 2)
+        new_ledger = ledger_df.copy()
+        new_ledger.at[idx, "Qty"] = int(rem_qty)
+        new_ledger.at[idx, "Slot_Alloc_INR"] = round(rem_qty * orig_entry_px + rem_chg, 2)
+        new_ledger.at[idx, "Entry_Charges_INR"] = rem_chg
+        new_ledger.at[idx, "Idle_Cash_INR"] = round(idle_in_row, 2)
+
+    new_ledger.to_csv(LEDGER_CSV, index=False)
+    meta["unallocated_cash_inr"] = round(float(meta.get("unallocated_cash_inr", 0.0)) + freed_cash, 2)
+    meta["last_midmonth_action"] = f"{today_str} {mode} {symbol} x{sell_qty} @ {px:.2f}"
+    _save_meta(meta)
+
+    snap = get_mtm_snapshot()
+    sync_res = None
+    if sync_github:
+        batch = {}
+        for p in (LEDGER_CSV, ORDER_BOOK_CSV, HISTORY_CSV, NAV_CSV, SIGNAL_CSV, SECTOR_CSV, META_JSON):
+            if p.exists():
+                batch[f"backtests/{p.name}"] = p.read_text(encoding="utf-8")
+        if batch:
+            sync_res = save_repo_files_batch(batch, f"Mid-Month {mode} {symbol} x{sell_qty} ({today_str})")
+
+    return {
+        "ok": True,
+        "symbol": symbol,
+        "mode": mode,
+        "qty_sold": sell_qty,
+        "price": round(px, 2),
+        "net_proceeds": round(net_proc, 2),
+        "realized_pnl": round(realized_pnl, 2),
+        "ret_pct": round(ret_pct, 2),
+        "snapshot": snap,
+        "sync": sync_res,
+    }
+
+
+def load_stress_benchmarks() -> dict:
+    if STRESS_JSON.exists():
+        try:
+            return json.loads(STRESS_JSON.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"fpi_5y": {}, "episodes": [], "midmonth_ablation": []}
+
+
+def compute_liquid_cash_overlay(nav_df: pd.DataFrame, idle_cash_inr: float, regime: str, total_nav_inr: float, annual_rate: float = 0.065) -> dict:
+    """Compute pro-forma LIQUIDBEES (6.5% p.a.) accrual on uninvested/defensive cash."""
+    cal_days = 1
+    if not nav_df.empty and len(nav_df) >= 2:
+        try:
+            d0 = datetime.strptime(str(nav_df["Date"].iloc[0])[:10], "%Y-%m-%d").date()
+            d1 = datetime.strptime(str(nav_df["Date"].iloc[-1])[:10], "%Y-%m-%d").date()
+            cal_days = max(1, (d1 - d0).days)
+        except Exception:
+            cal_days = max(1, len(nav_df))
+
+    idle_parked = max(0.0, float(idle_cash_inr))
+    accrued_inr = round(idle_parked * annual_rate * (cal_days / 365.0), 2)
+    monthly_est_inr = round(idle_parked * annual_rate / 12.0, 2)
+    riskoff_monthly_inr = round(max(0.0, float(total_nav_inr)) * annual_rate / 12.0, 2)
+    effective_base = total_nav_inr if regime == "RISK-OFF" else idle_parked
+    return {
+        "idle_cash_inr": round(idle_parked, 2),
+        "idle_pct": round((idle_parked / max(1.0, total_nav_inr)) * 100.0, 1),
+        "days_tracked": cal_days,
+        "accrued_inr": accrued_inr,
+        "monthly_est_inr": monthly_est_inr,
+        "riskoff_monthly_inr": riskoff_monthly_inr,
+        "annual_rate_pct": round(annual_rate * 100.0, 2),
+        "proforma_nav_inr": round(float(total_nav_inr) + accrued_inr, 2),
+        "parked_target_inr": round(effective_base, 2),
+    }
+
+
+def compute_holdings_correlation_and_events(symbols: tuple[str, ...], holdings_weights: dict[str, float] | None = None) -> dict:
+    """Compute 6M pairwise return correlation, Beta vs NIFTY, and 14-day Corporate Events."""
+    syms = [s for s in symbols if s]
+    corr_df = pd.DataFrame()
+    betas: dict[str, float] = {}
+    avg_corr = 0.0
+    high_pairs: list[dict] = []
+    port_beta = 1.0
+
+    if syms:
+        tickers = [f"{s}.NS" for s in syms] + ["^NSEI"]
+        try:
+            raw = yf.download(tickers, period="6mo", interval="1d", progress=False, auto_adjust=True)["Close"]
+            if isinstance(raw, pd.Series):
+                raw = raw.to_frame(name=tickers[0])
+            raw = raw.ffill(limit=2)
+            rets = raw.pct_change().dropna(how="all")
+            if "^NSEI" in rets.columns:
+                n_ret = rets["^NSEI"].dropna()
+                n_var = float(n_ret.var()) if len(n_ret) > 10 else 0.0
+                stock_cols = [c for c in rets.columns if c != "^NSEI"]
+                clean_rets = rets[stock_cols].rename(columns=lambda c: c.replace(".NS", ""))
+                if not clean_rets.empty:
+                    corr_df = clean_rets.corr().round(2)
+                    c_vals = []
+                    cols = list(corr_df.columns)
+                    for i in range(len(cols)):
+                        for j in range(i + 1, len(cols)):
+                            cv = float(corr_df.iloc[i, j])
+                            if not math.isnan(cv):
+                                c_vals.append(cv)
+                                if abs(cv) >= 0.50:
+                                    high_pairs.append({"pair": f"{cols[i]} ↔ {cols[j]}", "corr": round(cv, 2)})
+                    avg_corr = round(float(np.mean(c_vals)), 2) if c_vals else 0.0
+                    high_pairs.sort(key=lambda x: abs(x["corr"]), reverse=True)
+
+                    if n_var > 0:
+                        w_sum, bw_sum = 0.0, 0.0
+                        for s in syms:
+                            if s in clean_rets.columns:
+                                aligned = pd.concat([clean_rets[s], n_ret], axis=1).dropna()
+                                if len(aligned) > 15:
+                                    b = float(aligned.iloc[:, 0].cov(aligned.iloc[:, 1]) / aligned.iloc[:, 1].var())
+                                    betas[s] = round(b, 2)
+                                    w = float((holdings_weights or {}).get(s, 1.0 / len(syms)))
+                                    bw_sum += w * b
+                                    w_sum += w
+                        if w_sum > 0:
+                            port_beta = round(bw_sum / w_sum, 2)
+        except Exception:
+            pass
+
+    events: list[dict] = []
+    today_d = ist_today()
+    for s in syms:
+        try:
+            res = assess_stock_corporate_events(s, start_d=today_d, cal_dte=14)
+            for item in res.get("upcoming", []):
+                try:
+                    d_obj = datetime.strptime(item["date"], "%Y-%m-%d").date()
+                    d_away = (d_obj - today_d).days
+                    if 0 <= d_away <= 21:
+                        events.append({
+                            "Symbol": s,
+                            "Date": item["date"],
+                            "Days_Left": d_away,
+                            "Event": item["name"],
+                            "Impact": item.get("impact", "ELEVATED"),
+                        })
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    events.sort(key=lambda x: x["Days_Left"])
+
+    return {
+        "corr_matrix": corr_df,
+        "avg_pairwise_corr": avg_corr,
+        "high_pairs": high_pairs[:6],
+        "betas": betas,
+        "port_beta": port_beta,
+        "events_14d": events[:10],
+    }
+
+
+def compute_live_risk_scorecard(nav_df: pd.DataFrame, hist_df: pd.DataFrame, port_beta: float = 1.0) -> dict:
+    """Summarize live realized/NAV risk stats alongside 5Y FPI audited metrics."""
+    bench = load_stress_benchmarks().get("fpi_5y", {})
+    live_dd = 0.0
+    if not nav_df.empty and "NAV_INR" in nav_df.columns:
+        ser = nav_df["NAV_INR"].astype(float)
+        live_dd = round(float(((ser / ser.cummax()) - 1.0).min() * 100.0), 2)
+
+    wins, losses, gross_win, gross_loss, realized_tot = 0, 0, 0.0, 0.0, 0.0
+    if not hist_df.empty and "Realized_PnL_INR" in hist_df.columns:
+        pnls = hist_df["Realized_PnL_INR"].astype(float).tolist()
+        for p in pnls:
+            realized_tot += p
+            if p >= 0:
+                wins += 1
+                gross_win += p
+            else:
+                losses += 1
+                gross_loss += abs(p)
+
+    tot_tr = wins + losses
+    win_rate = round((wins / tot_tr) * 100.0, 1) if tot_tr > 0 else 100.0
+    pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.9 if gross_win > 0 else 1.0)
+    return {
+        "live_sessions": int(len(nav_df)),
+        "live_maxdd_pct": live_dd,
+        "port_beta": round(float(port_beta), 2),
+        "closed_trades": tot_tr,
+        "realized_pnl_inr": round(realized_tot, 2),
+        "win_rate_pct": win_rate,
+        "profit_factor": pf,
+        "audit_5y_cagr": bench.get("cagr_pct", 32.46),
+        "audit_5y_maxdd": bench.get("max_dd_pct", -15.58),
+        "audit_5y_sharpe": bench.get("sharpe", 1.60),
+        "audit_5y_sortino": bench.get("sortino", 2.08),
+        "audit_5y_calmar": bench.get("calmar", 2.08),
+    }
+
+
+def simulate_client_capital(
+    cash_capital_inr: float,
+    holdings: list[dict],
+    opt_capital_inr: float,
+    opt_plan: dict | None = None,
+) -> dict:
+    """Scale active Top-8 cash slots and hedged option lots for any client ticket size."""
+    picks = holdings if holdings else []
+    n_slots = max(1, len(picks))
+    per_slot = cash_capital_inr / n_slots
+    rows = []
+    tot_deploy, tot_charges = 0.0, 0.0
+    for h in picks:
+        sym = str(h["Symbol"])
+        ltp = float(h.get("LTP") or h.get("Entry") or 0.0)
+        if ltp <= 0:
+            continue
+        est_c = CNC_PROFILE.compute_leg_cost(per_slot, "buy")["total"]
+        qty = max(0, math.floor((per_slot - est_c) / ltp))
+        gross = qty * ltp
+        chg = CNC_PROFILE.compute_leg_cost(gross, "buy")["total"] if qty > 0 else 0.0
+        while qty > 0 and (gross + chg) > per_slot:
+            qty -= 1
+            gross = qty * ltp
+            chg = CNC_PROFILE.compute_leg_cost(gross, "buy")["total"] if qty > 0 else 0.0
+        tot_deploy += gross
+        tot_charges += chg
+        rows.append({
+            "Symbol": sym,
+            "LTP": round(ltp, 2),
+            "Qty": int(qty),
+            "Deployed_INR": round(gross, 2),
+            "Est_Charges_INR": round(chg, 2),
+            "Idle_INR": round(max(0.0, per_slot - gross - chg), 2),
+        })
+
+    idle_total = max(0.0, cash_capital_inr - tot_deploy - tot_charges)
+    liquid_yr_inr = round(idle_total * 0.065, 2)
+
+    opt_margin_1 = float((opt_plan or {}).get("est_margin_inr") or 45000.0)
+    opt_cred_1 = float((opt_plan or {}).get("net_credit_inr") or 0.0)
+    opt_maxloss_1 = float((opt_plan or {}).get("max_loss_inr") or 0.0)
+    opt_lots = max(0, math.floor(opt_capital_inr / max(1.0, opt_margin_1))) if opt_margin_1 > 0 else 0
+
+    return {
+        "cash_capital_inr": round(cash_capital_inr, 2),
+        "deployed_inr": round(tot_deploy, 2),
+        "deploy_pct": round((tot_deploy / max(1.0, cash_capital_inr)) * 100.0, 1),
+        "charges_inr": round(tot_charges, 2),
+        "idle_inr": round(idle_total, 2),
+        "liquid_yr_inr": liquid_yr_inr,
+        "rows": rows,
+        "opt_capital_inr": round(opt_capital_inr, 2),
+        "opt_symbol": (opt_plan or {}).get("symbol", "NIFTY"),
+        "opt_strategy": (opt_plan or {}).get("strategy", "Iron Condor"),
+        "opt_lots": opt_lots,
+        "opt_weekly_credit_inr": round(opt_lots * opt_cred_1, 2),
+        "opt_max_loss_inr": round(opt_lots * opt_maxloss_1, 2),
+        "opt_margin_used_inr": round(opt_lots * opt_margin_1, 2),
+    }
+
+
+def build_option_payoff_svg(plan: dict, theme: dict[str, str]) -> str:
+    """Render pure SVG expiry payoff diagram with Breakevens, Spot, and Max Profit/Loss."""
+    legs = plan.get("legs") or []
+    spot = float(plan.get("spot") or 0.0)
+    lot_sz = int(plan.get("lot_size") or 1)
+    if not legs or spot <= 0:
+        return "<div style='color:var(--aq-muted);font-size:12px;'>Stay Flat (No active option payoff legs).</div>"
+
+    strikes = [float(lg["Strike"]) for lg in legs]
+    span = max(spot * 0.06, (max(strikes) - min(strikes)) * 0.85, 300.0)
+    x_min = min(strikes + [spot]) - span * 0.45
+    x_max = max(strikes + [spot]) + span * 0.45
+
+    xs = np.linspace(x_min, x_max, 90)
+    ys = []
+    for s in xs:
+        pts = 0.0
+        for lg in legs:
+            k = float(lg["Strike"])
+            p = float(lg["Prem"])
+            intr = max(0.0, s - k) if lg["Kind"] == "CE" else max(0.0, k - s)
+            pts += (p - intr) if lg["Side"] == "SELL" else (intr - p)
+        ys.append(pts * lot_sz)
+
+    be_points = []
+    for i in range(len(xs) - 1):
+        if (ys[i] <= 0 < ys[i + 1]) or (ys[i] >= 0 > ys[i + 1]):
+            frac = abs(ys[i]) / max(1e-9, abs(ys[i]) + abs(ys[i + 1]))
+            be_points.append(round(float(xs[i] + frac * (xs[i + 1] - xs[i])), 0))
+
+    W, H, pL, pR, pT, pB = 720, 200, 62, 24, 18, 30
+    y_lo = min(min(ys), -500.0)
+    y_hi = max(max(ys), 500.0)
+    pad = (y_hi - y_lo) * 0.14
+    y_lo -= pad
+    y_hi += pad
+
+    def px_x(xv: float) -> float:
+        return pL + ((xv - x_min) / max(1e-9, x_max - x_min)) * (W - pL - pR)
+
+    def px_y(yv: float) -> float:
+        return pT + ((y_hi - yv) / max(1e-9, y_hi - y_lo)) * (H - pT - pB)
+
+    y0 = px_y(0.0)
+    sx = px_x(spot)
+    path_main = " ".join(f"{'M' if i == 0 else 'L'}{px_x(float(x)):.1f},{px_y(float(y)):.1f}" for i, (x, y) in enumerate(zip(xs, ys)))
+    area_pos = " ".join(f"{'M' if i == 0 else 'L'}{px_x(float(x)):.1f},{px_y(max(0.0, float(y))):.1f}" for i, (x, y) in enumerate(zip(xs, ys))) + f" L{px_x(float(xs[-1])):.1f},{y0:.1f} L{px_x(float(xs[0])):.1f},{y0:.1f} Z"
+    area_neg = " ".join(f"{'M' if i == 0 else 'L'}{px_x(float(x)):.1f},{px_y(min(0.0, float(y))):.1f}" for i, (x, y) in enumerate(zip(xs, ys))) + f" L{px_x(float(xs[-1])):.1f},{y0:.1f} L{px_x(float(xs[0])):.1f},{y0:.1f} Z"
+
+    be_marks = "".join(
+        f'<circle cx="{px_x(b):.1f}" cy="{y0:.1f}" r="4" fill="{theme["amber"]}" />'
+        f'<text x="{px_x(b):.1f}" y="{y0 - 8:.1f}" fill="{theme["amber"]}" font-size="10.5" font-weight="700" text-anchor="middle">BE {b:,.0f}</text>'
+        for b in be_points[:2]
+    )
+    return (
+        f'<svg viewBox="0 0 {W} {H}" width="100%" height="200" style="display:block;">'
+        f'<line x1="{pL}" y1="{y0:.1f}" x2="{W - pR}" y2="{y0:.1f}" stroke="{theme["border"]}" stroke-width="1.2" />'
+        f'<line x1="{sx:.1f}" y1="{pT}" x2="{sx:.1f}" y2="{H - pB}" stroke="{theme["accent"]}" stroke-width="1.5" stroke-dasharray="4 3" />'
+        f'<text x="{sx:.1f}" y="{H - 8}" fill="{theme["accent"]}" font-size="11" font-weight="700" text-anchor="middle">Spot {spot:,.0f}</text>'
+        f'<text x="{pL - 6}" y="{px_y(max(ys)) + 4:.1f}" fill="{theme["green"]}" font-size="10.5" text-anchor="end">+₹{max(ys):,.0f}</text>'
+        f'<text x="{pL - 6}" y="{y0 + 4:.1f}" fill="{theme["muted"]}" font-size="10.5" text-anchor="end">₹0</text>'
+        f'<text x="{pL - 6}" y="{px_y(min(ys)) + 4:.1f}" fill="{theme["red"]}" font-size="10.5" text-anchor="end">-₹{abs(min(ys)):,.0f}</text>'
+        f'<path d="{area_pos}" fill="{theme["green"]}" fill-opacity="0.18" />'
+        f'<path d="{area_neg}" fill="{theme["red"]}" fill-opacity="0.16" />'
+        f'<path d="{path_main}" fill="none" stroke="{theme["text"]}" stroke-width="2.4" />'
+        f'{be_marks}'
+        f'</svg>'
+    )
+
+
+def build_client_audit_html(
+    as_of: str,
+    nav_inr: float,
+    start_cap_inr: float,
+    port_ret_pct: float,
+    nifty_now: float,
+    nifty_ret_pct: float,
+    alpha_pct: float,
+    regime: str,
+    unalloc_cash_inr: float,
+    holdings: list[dict],
+    order_book_df: pd.DataFrame,
+    hist_df: pd.DataFrame,
+    scorecard: dict,
+    liquid_info: dict,
+    opt_cap_inr: float,
+    opt_realized_inr: float,
+) -> str:
+    """Create a standalone printable institutional HTML Client Audit Statement (Save as PDF via Ctrl+P)."""
+    e = lambda x: html.escape(str(x))
+    h_rows = "".join(
+        f"<tr><td><strong>{e(h['Symbol'])}</strong><br><small>{e(h['Industry'])}</small></td>"
+        f"<td class='num'>{int(h['Qty'])}</td><td class='num'>₹{float(h['Entry']):,.2f}</td>"
+        f"<td class='num'>₹{float(h['LTP']):,.2f}</td><td class='num'>₹{float(h['Value']):,.2f}</td>"
+        f"<td class='num'>{'+' if float(h['PnL']) >= 0 else ''}₹{float(h['PnL']):,.2f} ({float(h['PnL_Pct']):+.2f}%)</td>"
+        f"<td>{e(h['Reason'])}</td></tr>"
+        for h in holdings
+    )
+    ob_rows = ""
+    if order_book_df is not None and not order_book_df.empty:
+        ob_rows = "".join(
+            f"<tr><td>{e(r['Order_ID'])}</td><td>{e(r['Timestamp_IST'])}</td><td>{e(r['Side'])}</td>"
+            f"<td><strong>{e(r['Symbol'])}</strong></td><td class='num'>{int(r['Qty'])}</td>"
+            f"<td class='num'>₹{float(r['Price_INR']):,.2f}</td><td class='num'>₹{float(r['CNC_Charges_INR']):,.2f}</td>"
+            f"<td class='num'>₹{float(r['Net_INR']):,.2f}</td><td>{e(r['Reason'])}</td></tr>"
+            for _, r in order_book_df.iloc[::-1].iterrows()
+        )
+    cl_rows = "<p>No closed stock trades yet.</p>"
+    if hist_df is not None and not hist_df.empty:
+        cl_rows = (
+            "<table><thead><tr><th>Symbol</th><th>Entry</th><th>Exit</th><th class='num'>Qty</th>"
+            "<th class='num'>Entry ₹</th><th class='num'>Exit ₹</th><th class='num'>Charges</th>"
+            "<th class='num'>Realized PnL</th><th>Reason</th></tr></thead><tbody>"
+            + "".join(
+                f"<tr><td><strong>{e(r['Symbol'])}</strong></td><td>{e(str(r['Entry_Date'])[:10])}</td><td>{e(str(r['Exit_Date'])[:10])}</td>"
+                f"<td class='num'>{int(r['Qty'])}</td><td class='num'>₹{float(r['Entry_Price']):,.2f}</td>"
+                f"<td class='num'>₹{float(r['Exit_Price']):,.2f}</td><td class='num'>₹{float(r['Total_Charges_INR']):,.2f}</td>"
+                f"<td class='num'>{'+' if float(r['Realized_PnL_INR']) >= 0 else ''}₹{float(r['Realized_PnL_INR']):,.2f} ({float(r['Net_Ret_Pct']):+.2f}%)</td>"
+                f"<td>{e(r.get('Exit_Reason', ''))}</td></tr>"
+                for _, r in hist_df.iterrows()
+            )
+            + "</tbody></table>"
+        )
+
+    gen_ts = ist_now().strftime("%Y-%m-%d %H:%M IST")
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Algo Quant Terminal — Client Audit Statement ({e(as_of)})</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #111827; margin: 28px 34px; line-height: 1.45; }}
+  .hd {{ display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 18px; }}
+  h1 {{ margin: 0; font-size: 20px; }}
+  .sub {{ font-size: 12px; color: #475569; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }}
+  .kpi {{ border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }}
+  .kl {{ font-size: 11px; color: #475569; text-transform: uppercase; font-weight: 600; }}
+  .kv {{ font-size: 17px; font-weight: 700; margin-top: 4px; }}
+  h2 {{ font-size: 14px; margin: 18px 0 8px; text-transform: uppercase; color: #0f172a; border-left: 3px solid #0284c7; padding-left: 8px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 12px; }}
+  th, td {{ border-bottom: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #f1f5f9; font-size: 10.5px; text-transform: uppercase; color: #334155; }}
+  .num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .ft {{ font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 10px; margin-top: 20px; }}
+  @media print {{ body {{ margin: 12mm; }} .no-print {{ display: none; }} }}
+</style></head>
+<body>
+  <div class="hd">
+    <div><h1>Algo Quant Terminal — Client Portfolio &amp; Execution Audit Statement</h1>
+    <div class="sub">Mandate: Cash Stocks (NIFTY INDIA FPI 150 Leading Top-8) &amp; Isolated Hedged Options (0% Naked) · Live Window: 3:25–3:29 PM IST</div></div>
+    <div style="text-align:right;" class="sub">As Of: <strong>{e(as_of)}</strong><br>Generated: {e(gen_ts)}</div>
+  </div>
+  <div class="no-print" style="margin-bottom:14px;"><button onclick="window.print()" style="padding:7px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;">🖨️ Save / Print as PDF</button></div>
+  <div class="kpis">
+    <div class="kpi"><div class="kl">Stocks (Cash) NAV</div><div class="kv">₹{nav_inr:,.2f} ({port_ret_pct:+.2f}%)</div><div class="sub">Base Pool ₹{start_cap_inr:,.2f} · Cash ₹{unalloc_cash_inr:,.2f}</div></div>
+    <div class="kpi"><div class="kl">Alpha vs NIFTY 50</div><div class="kv">{alpha_pct:+.2f}%</div><div class="sub">NIFTY {nifty_now:,.2f} ({nifty_ret_pct:+.2f}%) · {e(regime)}</div></div>
+    <div class="kpi"><div class="kl">Realized / Risk Metrics</div><div class="kv">₹{scorecard['realized_pnl_inr']:+,.2f}</div><div class="sub">Win {scorecard['win_rate_pct']}% · PF {scorecard['profit_factor']} · Beta {scorecard['port_beta']}</div></div>
+    <div class="kpi"><div class="kl">Isolated Options Pool</div><div class="kv">₹{opt_cap_inr + opt_realized_inr:,.2f}</div><div class="sub">Pool ₹{opt_cap_inr:,.2f} · Realized ₹{opt_realized_inr:+,.2f} · 0% Naked</div></div>
+  </div>
+  <h2>1. Active Stocks (Cash FPI 150) Holdings</h2>
+  <table><thead><tr><th>Symbol &amp; Sector</th><th class="num">Qty</th><th class="num">Avg Entry</th><th class="num">LTP</th><th class="num">Value</th><th class="num">Unrealized P&amp;L</th><th>Selection Basis</th></tr></thead><tbody>{h_rows}</tbody></table>
+  <h2>2. Realized / Closed Trades History</h2>
+  {cl_rows}
+  <h2>3. Immutable Execution Order Book Audit Log</h2>
+  <table><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Fill ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Audit Reason / Rule</th></tr></thead><tbody>{ob_rows}</tbody></table>
+  <div class="ft">
+    <strong>Brokerage &amp; Statutory Cost Basis:</strong> Normal discount-broker CNC delivery (₹0 brokerage + 0.10% STT Buy/Sell + 0.015% Stamp Buy + NSE/SEBI/18% GST + ₹15.93 CDSL DP per exited SELL). Options strictly 100% defined-risk credit spreads/Iron Condors (₹20/leg discount broker + statutory).<br>
+    <strong>Idle Cash Parking (Pro-Forma 6.5% LIQUIDBEES Overlay):</strong> ₹{liquid_info['idle_cash_inr']:,.2f} current idle cash est. ₹{liquid_info['monthly_est_inr']:,.2f}/mo (or ₹{liquid_info['riskoff_monthly_inr']:,.2f}/mo when NIFTY &le; EMA200 RISK-OFF). Verified via GitHub immutable commit history (SurajT777/algo-quant-hub).
+  </div>
+</body></html>"""
