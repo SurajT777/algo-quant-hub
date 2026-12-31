@@ -2,11 +2,11 @@ name: 24x7 Algo Quant Cloud Guardian
 
 on:
   schedule:
-    # Runs Mon-Fri 09:15-16:45 IST (15:28 IST cloud backup after 15:25 Windows primary)
+    # Mon-Fri 09:15-16:45 IST + off-peak 15:02/15:14 IST warm runners (arrive before global :00/:30 queue rush)
     - cron: "45 3 * * 1-5"
     - cron: "15,45 4-8 * * 1-5"
-    - cron: "15,40,58 9 * * 1-5"
-    - cron: "10,30 10 * * 1-5"
+    - cron: "12,32,44 9 * * 1-5"
+    - cron: "03,25 10 * * 1-5"
     - cron: "15 11 * * 1-5"
   workflow_dispatch:
     inputs:
@@ -18,9 +18,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: guardian-monitor
+  cancel-in-progress: false
+
 jobs:
   guardian:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -50,7 +55,7 @@ jobs:
           if [ "${{ github.event.inputs.auto_rebalance_on_due }}" = "false" ]; then
             python backtests/cloud_guardian.py
           else
-            python backtests/cloud_guardian.py --rebalance-on-due
+            python backtests/cloud_guardian.py --rebalance-on-due --wait-live-close
           fi
 
       - name: Commit updated ledgers if changed

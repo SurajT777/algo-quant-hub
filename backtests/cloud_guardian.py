@@ -1,34 +1,84 @@
 """24/7 Cloud Guardian — Laptop-Free SL Watcher, Holiday Sync & NAV Updater.
 
-Designed to run on GitHub Actions every 30 minutes during NSE market hours
-(`09:15–15:30 IST` live NSE hours + post-close NAV verification) so even when the laptop is OFF:
+Designed to run on GitHub Actions during NSE market hours + Windows Task Scheduler:
 1. Syncs latest NSE `holiday-master` closures into `backtests/nse_holidays.json`.
 2. Re-prices every OPEN hedged option spread in `backtests/option_paper_ledger.csv`
    and auto-closes any trade hitting `SL 1.6x` or `Expiry_Date`.
 3. Updates daily Cash Stocks NAV (`backtests/nav_history.csv`) against live market.
-4. Sends a 1-time Pre-Close Telegram Basket alert (14:45–15:24 IST) on Month-End day
-   and auto-executes Month-End FPI 150 rebalance (`--rebalance-on-due`) from `15:25+ IST`
-   (live market close window before 15:30 closing bell!).
+4. Sends 1-time Pre-Close Telegram Basket alert (14:40–15:24 IST) on Month-End day
+   and auto-executes Month-End FPI 150 rebalance (`--rebalance-on-due`) at `15:25+ IST`.
+   With `--wait-live-close` (cloud mode), pre-positioned off-peak runners arriving
+   15:00–15:25 IST wait inside the VM until `15:25:45 IST` (bypassing GitHub's
+   free cron queue rush at `:00/:30` without any external webhook).
 """
 
+from datetime import datetime, timedelta
+import os
 from pathlib import Path
+import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtests.angel_connector import is_angel_configured, is_telegram_configured, send_telegram_alert
-from backtests.nse_calendar import ist_now, ist_today, next_month_rebalance_info, sync_nse_holidays_from_live
+from backtests.cloud_state import get_runtime_secrets
+from backtests.nse_calendar import ist_now, ist_today, sync_nse_holidays_from_live
 from backtests.option_desk import evaluate_open_option_positions
 from backtests.paper_tracker import _load_meta, _save_meta, get_mtm_snapshot, preview_rebalance, rebalance_portfolio
+
+
+def _send_and_log(tag: str, message: str) -> bool:
+    """Send Telegram alert and always print exact API outcome so failures never hide."""
+    if not is_telegram_configured():
+        print(f"   -> Telegram [{tag}]: SKIPPED (Secrets not configured)")
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print("::warning::Telegram secrets missing in GitHub Actions Secrets.")
+        return False
+    res = send_telegram_alert(message)
+    ok = bool(res.get("ok"))
+    print(f"   -> Telegram [{tag}]: ok={ok} | reason={res.get('reason')}")
+    if not ok:
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print(f"::warning::Telegram [{tag}] failed: {res.get('reason')}")
+        if "chat not found" in str(res.get("reason", "")).lower():
+            cid = (get_runtime_secrets().get("TELEGRAM_CHAT_ID") or "").strip()
+            print(f"   -> HINT: TELEGRAM_CHAT_ID='{cid[:6]}...' rejected. Verify numeric -100... channel ID in Secrets.")
+    return ok
+
+
+def _git_pull_latest() -> None:
+    try:
+        subprocess.run(["git", "stash", "push", "--", "backtests/"], cwd=str(ROOT), capture_output=True, timeout=15, check=False)
+        r = subprocess.run(
+            ["git", "pull", "--rebase", "origin", "main"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        print(f"   -> Post-wait git pull (exit={r.returncode}): {(r.stdout or r.stderr).strip()[:160]}")
+        if r.returncode != 0:
+            subprocess.run(["git", "rebase", "--abort"], cwd=str(ROOT), capture_output=True, check=False)
+        subprocess.run(["git", "stash", "drop"], cwd=str(ROOT), capture_output=True, timeout=10, check=False)
+    except Exception as exc:
+        print(f"   -> Post-wait git pull skipped: {type(exc).__name__}")
 
 
 def main() -> None:
     now_ist = ist_now()
     today_str = ist_today().strftime("%Y-%m-%d")
     print(f"=== CLOUD GUARDIAN START ({now_ist.strftime('%Y-%m-%d %H:%M IST')}) ===")
-    print(f"0. Secrets Check: Angel={'ON' if is_angel_configured() else 'OFF'} | Telegram={'ON' if is_telegram_configured() else 'OFF'}")
+    sec = get_runtime_secrets()
+    cid_raw = (sec.get("TELEGRAM_CHAT_ID") or "").strip()
+    cid_hint = "numeric(-100)" if cid_raw.startswith("-100") else ("username(@)" if cid_raw.startswith("@") else ("unset" if not cid_raw else "other"))
+    angel_ok = is_angel_configured()
+    print(f"0. Secrets Check: Angel={'ON' if angel_ok else 'OFF'} | Telegram={'ON' if is_telegram_configured() else 'OFF'} ({cid_hint})")
+    if os.getenv("GITHUB_ACTIONS") == "true" and not angel_ok:
+        print("::warning::ANGEL_API_KEY/secrets missing in GitHub Actions Secrets — falling back to yfinance.")
 
     hol_sync = sync_nse_holidays_from_live()
     print("1. NSE Holiday Sync:", hol_sync)
@@ -38,9 +88,9 @@ def main() -> None:
         f"2. Options Monitor: {len(opt_eval['open_rows'])} open | "
         f"{len(opt_eval['closed_now'])} auto-closed -> {opt_eval['closed_now']}"
     )
-    if opt_eval["closed_now"] and is_telegram_configured():
+    if opt_eval["closed_now"]:
         lines = [f"• {c['Underlying']} ({c['Trade_ID']}): {c['Status']} | Net ₹{c['Net_INR']:+,.2f}" for c in opt_eval["closed_now"]]
-        send_telegram_alert("🛡️ Algo Quant Option SL / Expiry Alert\n" + "\n".join(lines))
+        _send_and_log("OPTION_SL_EXPIRY", "🛡️ Algo Quant Option SL / Expiry Alert\n" + "\n".join(lines))
 
     snap = get_mtm_snapshot()
     print(
@@ -53,18 +103,41 @@ def main() -> None:
         reb_dt = snap["next_rebalance"]["date"]
         meta = _load_meta()
         meta_last = str(meta.get("last_rebalance_date", ""))
+        pre_sent_now = False
 
         # Pre-close Telegram heads-up on Month-End day (14:40–15:24 IST)
         if today_str == reb_dt and meta_last != today_str and (14, 40) <= (now_ist.hour, now_ist.minute) < (15, 25):
-            if str(meta.get("pre_alert_date", "")) != today_str and is_telegram_configured():
+            if str(meta.get("pre_alert_date", "")) != today_str:
                 pv = preview_rebalance()
                 b_txt = "\n".join(f"• {b['Side']} {b['Symbol']} x{b['Est_Qty']} @ ₹{b['Est_Px']:,.2f}" for b in pv.get("basket", [])) or "• Zero churn today"
-                send_telegram_alert(
+                if _send_and_log(
+                    "PRE_CLOSE_BASKET",
                     f"⏰ 3:25 PM Live Rebalance Basket Ready ({today_str} | {pv['regime']})\n"
-                    f"Window: 3:25–3:29 PM IST (Pre-3:30 Market Close)\n{b_txt}"
-                )
-                meta["pre_alert_date"] = today_str
-                _save_meta(meta)
+                    f"Window: 3:25–3:29 PM IST (Pre-3:30 Market Close)\n{b_txt}",
+                ):
+                    meta["pre_alert_date"] = today_str
+                    _save_meta(meta)
+                    pre_sent_now = True
+
+        # Warm pre-positioned Cloud Precision Waiter (for off-peak GitHub Actions runs arriving 14:58–15:25 IST)
+        if (
+            "--wait-live-close" in sys.argv
+            and today_str == reb_dt
+            and meta_last != today_str
+            and (14, 58) <= (now_ist.hour, now_ist.minute) < (15, 26)
+        ):
+            target_dt = datetime.combine(now_ist.date(), datetime.strptime("15:25:45", "%H:%M:%S").time())
+            wait_sec = (target_dt - now_ist).total_seconds()
+            if 0 < wait_sec <= 1900:
+                print(f"   -> Warm Live-Close Waiter active: sleeping {wait_sec:.0f}s until 15:25:45 IST (pre-3:30 close)...")
+                time.sleep(wait_sec)
+                _git_pull_latest()
+                meta = _load_meta()
+                if pre_sent_now and str(meta.get("pre_alert_date", "")) != today_str:
+                    meta["pre_alert_date"] = today_str
+                    _save_meta(meta)
+                meta_last = str(meta.get("last_rebalance_date", ""))
+                now_ist = ist_now()
 
         # Execute during live close window & onward (>= 15:25 IST)
         if today_str == reb_dt and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 25)):
@@ -81,8 +154,7 @@ def main() -> None:
                         f"NAV: ₹{res_reb['snapshot']['nav_inr']:,.2f} (Alpha {res_reb['snapshot']['alpha_pct']:+.2f}%)"
                     )
                     print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
-                    if is_telegram_configured():
-                        send_telegram_alert(msg)
+                    _send_and_log("REBALANCE_LIVE", msg)
             else:
                 print("4. Month-End Rebalance already executed today.")
         else:
