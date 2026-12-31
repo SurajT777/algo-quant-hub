@@ -116,15 +116,15 @@ def run_apptest_walkthrough() -> None:
         target = _find_opt(at, "aq_opt_sub_pill", sub_pre)
         _pick_group(at, "aq_opt_sub_pill", target, f"Options -> {sub_pre}")
 
-    # Remaining primary tabs incl. J.A.R.V.I.S.
-    for p_pre in ("Positions", "Orders", "Money", "🧠 J.A.R.V.I.S."):
+    # Remaining primary tabs incl. Quant CIO
+    for p_pre in ("Positions", "Orders", "Money", "📊 Quant CIO"):
         p_val = _find_opt(at, "aq_primary_pill", p_pre)
         _pick_group(at, "aq_primary_pill", p_val, f"Tab {p_pre}")
-        if p_pre.startswith("🧠"):
+        if p_pre.startswith("📊"):
             at.chat_input(key="jarvis_chat_in").set_value("Give portfolio summary, STCG tax lots and NIFTY hedge odds").run()
-            _assert_clean(at, "J.A.R.V.I.S. Chat Query")
+            _assert_clean(at, "Quant CIO Chat Query")
 
-    # Read-Only Client & SEBI-Neutral modes (must NOT expose J.A.R.V.I.S.)
+    # Read-Only Client & SEBI-Neutral modes (must NOT expose Quant CIO)
     for label, qp in (("Client View", {"view": "client"}), ("SEBI-Neutral View", {"view": "client", "neutral": "1"})):
         ac = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=90)
         for k, v in qp.items():
@@ -132,7 +132,7 @@ def run_apptest_walkthrough() -> None:
         ac.run()
         _assert_clean(ac, label)
         cli_nav_opts = [str(o) for o in ac.button_group(key="aq_primary_pill").options]
-        assert all("J.A.R.V.I.S." not in o for o in cli_nav_opts), f"Advisor J.A.R.V.I.S. leaked into {label}: {cli_nav_opts}"
+        assert all("Quant CIO" not in o and "J.A.R.V.I.S." not in o for o in cli_nav_opts), f"Advisor Copilot leaked into {label}: {cli_nav_opts}"
 
 
 def main() -> int:

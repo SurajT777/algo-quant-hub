@@ -75,7 +75,8 @@ _WIRE_POS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in (
     "cleared", "rally", "rallies", "surge", "surges", "jump", "jumps", "gain", "gains",
     "rise", "rises", "higher", "upgrade", "beat", "beats", "profit", "profits",
     "dividend", "bonus", "split", "buyback", "rebound", "record high", "new high",
-    "f&o segment", "bullish", "boost", "strong", "outperform", "upside",
+    "f&o segment", "bullish", "boost", "strong", "outperform", "upside", "inflow",
+    "rate cut", "expansion", "surplus", "top pick", "accumulates", "stake buy",
 )) + r")\b")
 _GREEN_NEWS_RE = _WIRE_POS_RE
 _WIRE_NEG_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _RED_NEWS_KW + (
@@ -83,6 +84,7 @@ _WIRE_NEG_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _RED_NEWS_KW
     "loss", "losses", "red", "tariff", "tariffs", "selloff", "weak", "weakness",
     "lower", "bearish", "fear", "fears", "cut", "cuts", "pulls back", "pull back",
     "drag", "drags", "worst", "deficit", "slowdown", "volatility", "sell-off",
+    "outflow", "repayment risk", "warns", "stress", "slumps", "bleed", "correction",
 )) + r")\b")
 
 
@@ -144,18 +146,18 @@ def _fetch_news_for_symbol(sym: str, max_per_sym: int = 2) -> list[dict]:
             t_low = headline_only
             pub = (it.findtext("pubDate") or "")[:22].strip()
             link = (it.findtext("link") or "").strip()
-            tag = "NEUTRAL"
+            tag = "● NEUTRAL · WATCH"
             sev = "pill-n"
             if _RED_NEWS_RE.search(t_low):
-                tag = "RED CATALYST"
+                tag = "▼ NEGATIVE · RISK"
                 sev = "pill-r"
             elif _GREEN_NEWS_RE.search(t_low):
-                tag = "GREEN CATALYST"
+                tag = "▲ POSITIVE · BULL"
                 sev = "pill-g"
             matched.append({"Symbol": su, "Title": title, "Date": pub, "Tag": tag, "Severity": sev, "Link": link})
-            if len(matched) >= max_per_sym and tag != "NEUTRAL":
+            if len(matched) >= max_per_sym and tag != "● NEUTRAL · WATCH":
                 break
-        matched.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
+        matched.sort(key=lambda x: 0 if "NEGATIVE" in x["Tag"] else (1 if "POSITIVE" in x["Tag"] else 2))
         return matched[:max_per_sym]
     except Exception:
         return []
@@ -170,7 +172,7 @@ def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: i
     with ThreadPoolExecutor(max_workers=min(8, len(syms))) as ex:
         for res in ex.map(lambda s: _fetch_news_for_symbol(s, max_per_sym=max_per_sym), syms):
             items_out.extend(res)
-    items_out.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
+    items_out.sort(key=lambda x: 0 if "NEGATIVE" in x["Tag"] else (1 if "POSITIVE" in x["Tag"] else 2))
     return items_out
 
 
@@ -187,6 +189,29 @@ _WIRE_SKIP = (
     "market live blog",
     "sensex live:",
 )
+_WIRE_BAD_SRC = ("digg", "msn", "bing", "aol", "reddit", "quora", "pinterest", "instagram")
+
+
+def _classify_wire_impact(low: str, pos_hit: bool, neg_hit: bool) -> str:
+    """Explain clear Indian market/sector/stock impact for each headline."""
+    dir_txt = "Two-Sided" if (pos_hit and neg_hit) else ("Bearish Risk" if neg_hit else ("Bullish" if pos_hit else "Watch"))
+    if any(k in low for k in ("rbi", "central bank", "repo", "mpc", "inflation", "lending", "credit", "rupee", "bond")):
+        scope = "RBI / BANKING"
+    elif any(k in low for k in ("sebi", "f&o", "expiry", "margin", "asm", "exchange")):
+        scope = "SEBI / RULES"
+    elif any(k in low for k in ("crude", "brent", "oil", "opec", "fed", "us ", "tariff", "dollar")):
+        scope = "MACRO / GLOBAL"
+    elif any(k in low for k in ("divi", "laurus", "pharma", "usfda", "fda", "drug")):
+        scope = "PHARMA / STOCK"
+    elif any(k in low for k in ("it ", "tech", "software", "coforge", "persistent", "infosys", "tcs", "wipro")):
+        scope = "IT / STOCK"
+    elif any(k in low for k in ("kotak", "hdfc", "icici", "sbi", "bank", "auto", "sona", "zomato", "eternal", "lenskart")):
+        scope = "STOCK IMPACT"
+    elif any(k in low for k in ("nifty", "sensex", "d-st", "dalal street", "fii", "dii", "market", "midcap")):
+        scope = "NIFTY / MARKET"
+    else:
+        scope = "MARKET WIRE"
+    return f"{scope} · {dir_txt}"
 
 
 def _fetch_wire_url(url: str) -> list[dict]:
@@ -202,6 +227,9 @@ def _fetch_wire_url(url: str) -> list[dict]:
             parts = raw_title.rsplit(" - ", 1)
             head = parts[0].strip()
             src = (it.findtext("source") or (parts[1].strip() if len(parts) > 1 else "Market Wire")).strip()
+            src_low = src.lower()
+            if any(b in src_low for b in _WIRE_BAD_SRC):
+                continue
             low = head.lower()
             if any(sk in low for sk in _WIRE_SKIP):
                 continue
@@ -211,12 +239,13 @@ def _fetch_wire_url(url: str) -> list[dict]:
             if pos_hit and neg_hit:
                 tag, sev = "◆ MIXED", "pill-a"
             elif neg_hit:
-                tag, sev = "▼ BAD", "pill-r"
+                tag, sev = "▼ NEGATIVE", "pill-r"
             elif pos_hit:
-                tag, sev = "▲ GOOD", "pill-g"
+                tag, sev = "▲ POSITIVE", "pill-g"
             else:
-                tag, sev = "● MID", "pill-n"
-            rows.append({"Title": head, "Source": src[:22], "Link": link, "Tag": tag, "Severity": sev})
+                tag, sev = "● NEUTRAL", "pill-n"
+            impact = _classify_wire_impact(low, pos_hit, neg_hit)
+            rows.append({"Title": head, "Source": src[:22], "Link": link, "Tag": tag, "Severity": sev, "Impact": impact})
             if len(rows) >= 10:
                 break
     except Exception:
@@ -224,8 +253,8 @@ def _fetch_wire_url(url: str) -> list[dict]:
     return rows
 
 
-def fetch_market_wire_news(limit: int = 16) -> list[dict]:
-    """Fetch Indian business wire headlines from any verified source with Good/Bad/Mid sentiment."""
+def fetch_market_wire_news(limit: int = 18) -> list[dict]:
+    """Fetch Indian business wire headlines from verified financial sources with Sentiment + Impact."""
     seen: set[str] = set()
     merged: list[dict] = []
     with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as ex:
@@ -235,7 +264,7 @@ def fetch_market_wire_news(limit: int = 16) -> list[dict]:
                 if key not in seen:
                     seen.add(key)
                     merged.append(r)
-    order = {"▼ BAD": 0, "▲ GOOD": 1, "◆ MIXED": 2, "● MID": 3}
+    order = {"▼ NEGATIVE": 0, "▲ POSITIVE": 1, "◆ MIXED": 2, "● NEUTRAL": 3}
     merged.sort(key=lambda x: order.get(x["Tag"], 4))
     return merged[:limit]
 

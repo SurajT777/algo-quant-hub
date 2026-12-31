@@ -229,9 +229,8 @@ def pill_selector(label: str, options: list[str], key: str, default_idx: int = 0
 def inject_theme_css(theme_name: str) -> dict[str, str]:
     t = THEMES.get(theme_name, THEMES["Obsidian Dark"])
     toolbar_rule = (
-        "[data-testid='stToolbar'] { position: absolute !important; top: 6px !important; right: 14px !important; left: auto !important; width: auto !important; background: rgba(23, 28, 39, 0.88) !important; border-radius: 999px !important; padding: 2px 10px !important; } [data-testid='stToolbar'] button, [data-testid='stToolbar'] span, [data-testid='stToolbar'] svg { color: #f5f5f7 !important; fill: #f5f5f7 !important; }"
-        if t["mode"] == "light"
-        else "[data-testid='stToolbar'] { position: absolute !important; top: 6px !important; right: 14px !important; left: auto !important; width: auto !important; background: transparent !important; } [data-testid='stToolbar'] button, [data-testid='stToolbar'] span, [data-testid='stToolbar'] svg { color: #f5f5f7 !important; }"
+        f"[data-testid='stToolbar'] {{ position: absolute !important; top: 2px !important; right: 10px !important; left: auto !important; width: auto !important; background: transparent !important; border: none !important; box-shadow: none !important; transform: scale(0.84); transform-origin: top right; }} "
+        f"[data-testid='stToolbar'] button, [data-testid='stToolbar'] span, [data-testid='stToolbar'] svg {{ color: {t['muted']} !important; fill: {t['muted']} !important; }}"
     )
     css = f"""
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -281,17 +280,27 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 100% !important;
     width: 100% !important;
-    padding: 0.85rem 1.25rem 1.45rem !important;
+    padding: 2.35rem 1.25rem 1.45rem !important;
     margin: 0 auto !important;
   }}
   [data-testid="stSidebar"] {{
     background: {t['surface']} !important;
     border-right: 1px solid {t['border']} !important;
     color: {t['text']} !important;
-    backdrop-filter: blur(22px) !important;
   }}
-  [data-testid="stSidebar"] > div:first-child {{
-    padding: 0.85rem 0.78rem 1.4rem !important;
+  [data-testid="stSidebarHeader"] {{
+    padding: 0.35rem 0.75rem 0.05rem !important;
+    min-height: 1.7rem !important;
+    height: auto !important;
+    margin-bottom: 0 !important;
+  }}
+  [data-testid="stSidebarLogo"], [data-testid="stLogoSpacer"] {{
+    display: none !important;
+  }}
+  [data-testid="stSidebar"] > div:first-child,
+  [data-testid="stSidebarContent"],
+  [data-testid="stSidebarUserContent"] {{
+    padding: 0.15rem 0.78rem 1.2rem !important;
   }}
   [data-testid="stSidebarCollapseButton"] svg,
   [data-testid="collapsedControl"] svg {{
@@ -299,7 +308,7 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     fill: {t['text']} !important;
   }}
   [data-testid="stVerticalBlock"] {{
-    gap: 0.42rem !important;
+    gap: 0.54rem !important;
   }}
   @media (max-width: 768px) {{
     .block-container, [data-testid="stMainBlockContainer"] {{
@@ -396,32 +405,54 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     font-weight: 600 !important;
   }}
-  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stButtonGroup"] > div {{
+  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child {{
+    align-items: center !important;
+    gap: 0.45rem !important;
+  }}
+  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(2) [data-testid="stElementContainer"],
+  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(2) [data-testid="stButtonGroup"],
+  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(2) [data-testid="stButtonGroup"] > div {{
+    display: flex !important;
+    justify-content: flex-end !important;
+    width: 100% !important;
+  }}
+  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(3) > div {{
+    display: flex !important;
     justify-content: flex-end !important;
   }}
   .aq-news-tape {{
-    display: flex; align-items: center; gap: 10px; overflow: hidden;
+    display: flex; align-items: center; gap: 12px; overflow: hidden;
     background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
-    padding: 7px 14px; margin: -2px 0 11px; box-shadow: {t['shadow']}; backdrop-filter: blur(18px);
+    padding: 9px 14px; margin: -2px 0 11px; box-shadow: {t['shadow']};
+    contain: layout paint;
   }}
   .aq-tape-badge {{
-    flex-shrink: 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em;
-    padding: 4px 10px; border-radius: 999px; background: {t['accent']}; color: #fff;
+    flex-shrink: 0; font-size: 11px; font-weight: 800; letter-spacing: 0.04em;
+    padding: 4px 11px; border-radius: 999px; background: {t['accent']}; color: #fff;
   }}
   .aq-tape-viewport {{
     overflow: hidden; flex: 1 1 auto; min-width: 0;
   }}
   .aq-tape-track {{
-    display: flex; width: max-content; gap: 36px; animation: aqTapeMove 145s linear infinite;
+    display: flex; width: max-content; gap: 42px;
+    animation: aqTapeMove 190s linear infinite;
+    will-change: transform;
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
+    -webkit-font-smoothing: antialiased;
   }}
   .aq-news-tape:hover .aq-tape-track {{ animation-play-state: paused; }}
   .aq-tape-item {{
-    white-space: nowrap; font-size: 12.5px; font-weight: 500; line-height: 1.4;
-    color: {t['text']} !important; text-decoration: none !important;
+    white-space: nowrap; font-size: 13.5px; font-weight: 700; line-height: 1.45;
+    color: {t['text']} !important; text-decoration: none !important; letter-spacing: -0.005em;
     display: inline-flex; align-items: center; gap: 7px;
   }}
-  .aq-tape-src {{ color: {t['muted']}; font-weight: 600; font-size: 11px; }}
-  @keyframes aqTapeMove {{ 0% {{ transform: translateX(0); }} 100% {{ transform: translateX(-50%); }} }}
+  .aq-tape-imp {{
+    font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: {t['surface2']}; border: 1px solid {t['border']}; color: {t['text']};
+  }}
+  .aq-tape-src {{ color: {t['muted']}; font-weight: 600; font-size: 11.5px; }}
+  @keyframes aqTapeMove {{ 0% {{ transform: translate3d(0, 0, 0); }} 100% {{ transform: translate3d(-50%, 0, 0); }} }}
   [data-testid="stNumberInput"] button {{
     background: {t['surface2']} !important;
     color: {t['text']} !important;
@@ -825,9 +856,9 @@ def cached_fresh_fpi_scan() -> tuple[pd.DataFrame, dict]:
     return refresh_fpi150_live_signals(use_live_yf=True, write_csv=False)
 
 
-@st.cache_data(ttl=1200, show_spinner=False)
-def cached_market_wire_tape() -> list[dict]:
-    return fetch_market_wire_news(limit=16)
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_market_wire_tape(_v: int = 2) -> list[dict]:
+    return fetch_market_wire_news(limit=18)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -1277,10 +1308,10 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
     alpha = port_ret - nifty_ret
     regime = "RISK-ON" if nifty_now > nifty_e200 else "RISK-OFF"
 
-    # Primary Nav: Home | Portfolio | Positions | Orders | Money | J.A.R.V.I.S. (Advisor only)
+    # Primary Nav: Home | Portfolio | Positions | Orders | Money | Quant CIO (Advisor only)
     primary_tabs = ["Home", "Portfolio", f"Positions ({len(holdings)})", f"Orders ({len(ob_df)})", "Money"]
     if not is_client:
-        primary_tabs.append("🧠 J.A.R.V.I.S.")
+        primary_tabs.append("📊 Quant CIO")
     sel_primary = pill_selector("PrimaryNav", primary_tabs, key="aq_primary_pill", default_idx=0)
     p_idx = primary_tabs.index(sel_primary)
 
@@ -1332,18 +1363,22 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         f'</div>'
     )
 
-    wire_items = cached_market_wire_tape()
+    wire_items = cached_market_wire_tape(2)
     if wire_items:
-        t_items_html = "".join(
-            f'<a href="{esc(w["Link"])}" target="_blank" class="aq-tape-item">'
-            f'<span class="pill {esc(w["Severity"])}">{esc(w["Tag"])}</span>'
-            f'<span class="aq-tape-src">[{esc(w["Source"])}]</span>'
-            f'<span>{esc(w["Title"])}</span></a>'
-            for w in wire_items
-        )
+        t_items_list = []
+        for w in wire_items:
+            imp_str = esc(w.get("Impact") or "MARKET WIRE · Watch")
+            t_items_list.append(
+                f'<a href="{esc(w["Link"])}" target="_blank" class="aq-tape-item">'
+                f'<span class="pill {esc(w["Severity"])}">{esc(w["Tag"])}</span>'
+                f'<span class="aq-tape-imp">{imp_str}</span>'
+                f'<span class="aq-tape-src">[{esc(w["Source"])}]</span>'
+                f'<span>{esc(w["Title"])}</span></a>'
+            )
+        t_items_html = "".join(t_items_list)
         render_html(
             f'<div class="aq-news-tape">'
-            f'<span class="aq-tape-badge">LIVE MARKET WIRE · ALL VERIFIED SOURCES</span>'
+            f'<span class="aq-tape-badge">LIVE WIRE · SENTIMENT &amp; IMPACT</span>'
             f'<div class="aq-tape-viewport"><div class="aq-tape-track">{t_items_html}{t_items_html}</div></div>'
             f'</div>'
         )
@@ -2252,7 +2287,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
             else:
                 st.caption(f"Persistence Mode: {sync_badge}")
 
-    # ==================== TAB 5: J.A.R.V.I.S. INSTITUTIONAL QUANT BRAIN ====================
+    # ==================== TAB 5: QUANT CIO INSTITUTIONAL COPILOT ====================
     elif not is_client and p_idx == 5:
         caps = get_jarvis_capabilities()
         sess_key = st.session_state.get("jarvis_api_key", "")
@@ -2261,7 +2296,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         brain_pill = "pill-g" if has_any_llm else "pill-a"
         render_html(
             f'<div class="aq-card" style="margin-bottom:12px;">'
-            f'<div class="aq-card-hd"><span>🧠 J.A.R.V.I.S. — Institutional Quant Copilot ({caps["tool_count"]} Live Tools Wired)</span><span class="pill {brain_pill}">{brain_badge}</span></div>'
+            f'<div class="aq-card-hd"><span>📊 Quant CIO — Institutional Desk Copilot ({caps["tool_count"]} Live Tools Wired)</span><span class="pill {brain_pill}">{brain_badge}</span></div>'
             f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
             f'Generic chatbot nahi: har sawaal par real-time <strong>Portfolio Ledger</strong>, <strong>Stock ATR/SMC V25/TM-RVOL/Valuation</strong>, '
             f'<strong>India Tax-Lot Harvester</strong>, <strong>Options 10,000-Session Time Machine</strong>, <strong>Client True TWRR</strong> aur <strong>Market Compass &amp; Wire</strong> tools call karke verified figures deta hai.'
@@ -2316,11 +2351,11 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     tools_str = ", ".join(msg.get("tools_used") or []) or "none"
                     st.caption(f"Engine: {msg['engine']} · Verified Tools: {tools_str}")
 
-        typed_q = st.chat_input("J.A.R.V.I.S. se poochein (e.g. 'COFORGE SL & SMC batao', 'STCG tax shield kya hai', 'NIFTY hedge odds')", key="jarvis_chat_in")
+        typed_q = st.chat_input("Quant CIO se poochein (e.g. 'COFORGE SL & SMC batao', 'STCG tax shield kya hai', 'NIFTY hedge odds')", key="jarvis_chat_in")
         final_q = (typed_q or pending_q or "").strip()
         if final_q:
             st.session_state["jarvis_msgs"].append({"role": "user", "content": final_q})
-            with st.spinner("J.A.R.V.I.S. running live quant tools..."):
+            with st.spinner("Quant CIO running live quant tools..."):
                 j_res = ask_jarvis(
                     final_q,
                     history=st.session_state["jarvis_msgs"][:-1],
@@ -2402,7 +2437,7 @@ def render_news_events_sidebar(open_syms: tuple[str, ...]) -> None:
                 f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">'
                 f'<strong style="font-size:11.5px;">{esc(n["Symbol"])}</strong>'
                 f'<span class="pill {esc(n["Severity"])}">{esc(n["Tag"])}</span></div>'
-                f'<a href="{esc(n["Link"])}" target="_blank" style="font-size:11px;color:var(--aq-muted);text-decoration:none;line-height:1.35;display:block;">{esc(headline)}</a>'
+                f'<a href="{esc(n["Link"])}" target="_blank" style="font-size:11.5px;font-weight:700;color:var(--aq-text);text-decoration:none;line-height:1.38;display:block;">{esc(headline)}</a>'
                 f'</div>'
             )
         news_body = "".join(news_rows) or '<div style="font-size:11.5px;color:var(--aq-muted);">No flagged catalyst headlines in last 7D.</div>'
@@ -2436,13 +2471,13 @@ def main() -> None:
         open_sb_syms = ()
     render_news_events_sidebar(open_sb_syms)
 
-    c_brand, _, c_th, c_auto, c_rf, _ = st.columns([2.1, 2.35, 2.85, 0.62, 0.78, 1.0], gap="small")
+    c_brand, c_th, c_auto, c_rf = st.columns([2.15, 4.75, 0.72, 1.05], gap="small", vertical_alignment="center")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         if is_neutral:
             sub_badge += ' · Analytical Mode'
         render_html(
-            f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
+            f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0 8px;">'
             f'<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
             f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal</div>'
             f'<div style="font-size:11px;color:{t["muted"]};">{sub_badge}</div></div>'

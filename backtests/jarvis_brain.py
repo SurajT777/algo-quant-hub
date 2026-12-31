@@ -1,4 +1,4 @@
-"""J.A.R.V.I.S. Institutional Quant Brain — Live Tool-Calling Financial Copilot.
+"""Quant CIO Copilot — Live Tool-Calling Institutional Finance Brain.
 
 Architecture (Anti-Hallucination & Zero-Guessing):
 1. Exposes 6 deterministic live quantitative tools reading `paper_ledger`, `trade_history`,
@@ -6,7 +6,7 @@ Architecture (Anti-Hallucination & Zero-Guessing):
    10,000-Session Option Time Machine, and multi-source Market Wire News.
 2. When `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY` is provided (via Secrets, `.env`,
    or session key), runs a stateless multi-step function-calling loop (`gemini-4-hydrogen` /
-   `gemini-flash-latest` / `llama-3.3-70b-versatile`) grounded strictly in live tool outputs.
+   `gemini-3.6-flash` / `llama-3.3-70b-versatile`) grounded strictly in live tool outputs.
 3. Without any LLM API key, falls back transparently to a Deterministic Quant Tool Router that
    executes the exact tools matching the user's question and reports raw live metrics honestly.
 """
@@ -52,7 +52,7 @@ GEMINI_MODELS = ("gemini-4-hydrogen", "gemini-3.6-flash")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 SYSTEM_PROMPT = (
-    "You are J.A.R.V.I.S., a ruthless institutional Indian Equity & Hedged Options Quant Desk Copilot "
+    "You are Quant CIO, a ruthless institutional Indian Equity & Hedged Options Desk Copilot "
     "(SEBI-aware, zero-hype, mathematically strict). ALWAYS inspect live numbers using your function tools "
     "before answering portfolio, stock, tax, client, news, or options questions. Never fabricate prices, "
     "P&L, lots, or probabilities. Reject naked option selling strictly (0% naked rule). Clearly cite INR (₹), "
@@ -370,6 +370,7 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
         "ALL", "AND", "FOR", "THE", "HOW", "WHY", "WHAT", "KYA", "HAI", "KAR", "BATAO", "DIKHAO", "JARVIS",
         "TAX", "NEWS", "RISK", "MARCH", "CASH", "CALL", "PUT", "CE", "PE", "HEDGED", "CLIENT", "BASKET",
         "SHOW", "GIVE", "CHECK", "DEEP", "DIVE", "RISK", "FULL", "BRIEF", "SUMMARY", "STATUS", "ODDS",
+        "QUANT", "CIO", "POSITIVE", "NEGATIVE", "NEUTRAL", "COPILOT",
     }
     raw_caps = re.findall(r"\b[A-Z][A-Z0-9&-]{2,14}\b", q)
     cand_syms = [t for t in raw_caps if t not in stop_w]
@@ -471,7 +472,7 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
             f"{h_lines}",
         )
 
-    footer = "\n\n*Mode: Deterministic Quant Brain (Add `GEMINI_API_KEY` or `GROQ_API_KEY` for conversational LLM synthesis). Analytical desk metrics only — not investment advice.*"
+    footer = "\n\n*Mode: Deterministic Quant CIO Brain (Add `GEMINI_API_KEY` or `GROQ_API_KEY` for conversational LLM synthesis). Analytical desk metrics only — not investment advice.*"
     return "\n\n".join(sections) + footer, tools_used, "Local Quant Tool Brain (Zero-Key)"
 
 
