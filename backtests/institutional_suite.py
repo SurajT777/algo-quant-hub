@@ -14,6 +14,7 @@ import html
 import json
 import math
 from pathlib import Path
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -60,16 +61,17 @@ _STOCK_NEWS_ALIAS = {
 }
 
 _RED_NEWS_KW = (
-    "asm-i", "asm action", "esm ", "sebi", "show cause", "gst order", "tax demand",
-    "raid", "fraud", "cancel", "jv ", "termination", "resign", "penalty", "probe",
-    "plunge", "crash", "slump", "tumble", "downgrade", "miss", "observation",
-    "form 483", "warning", "ban", "default", "recall", "fire",
+    "asm-i", "asm action", "esm", "sebi", "show cause", "gst order", "tax demand",
+    "raid", "fraud", "cancel", "cancelled", "jv", "termination", "resign", "penalty",
+    "probe", "plunge", "crash", "slump", "tumble", "downgrade", "miss", "observation",
+    "form 483", "warning", "ban", "banned", "default", "recall", "fire",
 )
-_GREEN_NEWS_KW = (
-    "order", "contract", "win", "award", "approval", "cleared", "rally", "surge",
-    "jump", "upgrade", "beat", "dividend", "bonus", "split", "buyback", "rebound",
-    "record high", "new high", "f&o segment",
-)
+_RED_NEWS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _RED_NEWS_KW) + r")\b")
+_GREEN_NEWS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in (
+    "order", "orders", "contract", "win", "wins", "award", "approval", "approved",
+    "cleared", "rally", "surge", "jump", "upgrade", "beat", "dividend", "bonus",
+    "split", "buyback", "rebound", "record high", "new high", "f&o segment",
+)) + r")\b")
 
 
 def compute_daily_shock_metrics(symbols: tuple[str, ...] | list[str]) -> dict[str, dict]:
@@ -135,10 +137,10 @@ def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: i
                 link = (it.findtext("link") or "").strip()
                 tag = "NEUTRAL"
                 sev = "pill-n"
-                if any(k in t_low for k in _RED_NEWS_KW):
+                if _RED_NEWS_RE.search(t_low):
                     tag = "RED CATALYST"
                     sev = "pill-r"
-                elif any(k in t_low for k in _GREEN_NEWS_KW):
+                elif _GREEN_NEWS_RE.search(t_low):
                     tag = "GREEN CATALYST"
                     sev = "pill-g"
                 matched.append({"Symbol": su, "Title": title, "Date": pub, "Tag": tag, "Severity": sev, "Link": link})
