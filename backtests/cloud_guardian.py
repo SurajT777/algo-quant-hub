@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 
 from backtests.angel_connector import is_angel_configured, is_telegram_configured, send_telegram_alert
 from backtests.cloud_state import get_runtime_secrets
-from backtests.institutional_suite import evaluate_midmonth_stock_alerts
+from backtests.institutional_suite import compute_daily_shock_metrics, evaluate_midmonth_stock_alerts, fetch_stock_news_alerts
 from backtests.nse_calendar import ist_now, ist_today, sync_nse_holidays_from_live
 from backtests.option_desk import evaluate_open_option_positions
 from backtests.paper_tracker import _load_meta, _save_meta, get_mtm_snapshot, preview_rebalance, rebalance_portfolio
@@ -111,19 +111,27 @@ def main() -> None:
         }
         for h in snap.get("holdings", [])
     ]
-    mm_alerts = [a for a in evaluate_midmonth_stock_alerts(h_fmt, snap["nav_inr"]) if a["Flag"] != "OK"]
+    shock_map = compute_daily_shock_metrics([h["Symbol"] for h in h_fmt])
+    mm_alerts = [a for a in evaluate_midmonth_stock_alerts(h_fmt, snap["nav_inr"], shock_metrics=shock_map) if a["Flag"] != "OK"]
     if mm_alerts:
         meta_mm = _load_meta()
         sent_map = {k: v for k, v in (meta_mm.get("midmonth_alerts") or {}).items() if str(k).startswith(today_str)}
-        fresh_lines = []
+        fresh_alerts = []
         for a in mm_alerts:
             key = f"{today_str}:{a['Symbol']}:{a['Flag']}"
             if key not in sent_map:
-                fresh_lines.append(f"• {a['Symbol']} [{a['Flag']}]: {a['Note']} -> {a['Action_Hint']}")
+                fresh_alerts.append(a)
                 sent_map[key] = True
-        if fresh_lines and _send_and_log("MIDMONTH_GUARD", f"⚠️ Mid-Month Stock Watchdog ({today_str})\n" + "\n".join(fresh_lines)):
-            meta_mm["midmonth_alerts"] = sent_map
-            _save_meta(meta_mm)
+        if fresh_alerts:
+            news_hits = fetch_stock_news_alerts([a["Symbol"] for a in fresh_alerts], max_per_sym=1)
+            red_map = {n["Symbol"]: n["Title"] for n in news_hits if n["Tag"] == "RED CATALYST"}
+            fresh_lines = []
+            for a in fresh_alerts:
+                n_txt = f"\n  News: {red_map[a['Symbol']][:110]}" if a["Symbol"] in red_map else ""
+                fresh_lines.append(f"• {a['Symbol']} [{a['Flag']}]: {a['Note']} -> {a['Action_Hint']}{n_txt}")
+            if _send_and_log("MIDMONTH_GUARD", f"⚠️ Mid-Month Stock Watchdog ({today_str})\n" + "\n".join(fresh_lines)):
+                meta_mm["midmonth_alerts"] = sent_map
+                _save_meta(meta_mm)
     print(f"3b. Mid-Month Guard: {len(mm_alerts)} active flag(s) -> {[a['Symbol'] + ':' + a['Flag'] for a in mm_alerts]}")
 
     if "--rebalance-on-due" in sys.argv:

@@ -32,15 +32,18 @@ from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured
 from backtests.institutional_suite import (
     build_client_audit_html,
     build_option_payoff_svg,
+    compute_daily_shock_metrics,
     compute_holdings_correlation_and_events,
     compute_liquid_cash_overlay,
     compute_live_risk_scorecard,
+    compute_macro_tail_hedge,
     evaluate_midmonth_stock_alerts,
     execute_midmonth_stock_action,
+    fetch_stock_news_alerts,
     load_stress_benchmarks,
     simulate_client_capital,
 )
-from backtests.nse_calendar import ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
+from backtests.nse_calendar import assess_option_event_risk, ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
     POPULAR_STOCK_OPTIONS,
@@ -556,6 +559,11 @@ def cached_corr_and_events(syms: tuple[str, ...], weights_items: tuple[tuple[str
     return compute_holdings_correlation_and_events(syms, dict(weights_items))
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_shock_and_news(syms: tuple[str, ...]) -> tuple[dict[str, dict], list[dict]]:
+    return compute_daily_shock_metrics(syms), fetch_stock_news_alerts(syms, max_per_sym=2)
+
+
 def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
     return next_month_rebalance_info(as_of_str, last_rebalance_str=last_rebalance_str)
 
@@ -603,10 +611,11 @@ def build_svg_curve(nav_df: pd.DataFrame, theme: dict[str, str]) -> str:
     )
 
 
-def _render_positions_table(holdings: list[dict]) -> None:
+def _render_positions_table(holdings: list[dict], neutral_mode: bool = False) -> None:
     if not holdings:
         render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;">There are no open Stock (Cash) positions.</div>')
         return
+    side_lbl = "UPTREND" if neutral_mode else "BUY"
     trs = []
     for h in holdings:
         p_badge = "pill-g" if h["PnL"] >= 0 else "pill-r"
@@ -616,7 +625,7 @@ def _render_positions_table(holdings: list[dict]) -> None:
         trs.append(
             f'<tr>'
             f'<td><strong>{esc(h["Symbol"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(h["Industry"])}</div></td>'
-            f'<td>NSE</td><td><span class="pill pill-g">BUY</span></td><td><span class="pill pill-n">CNC</span></td>'
+            f'<td>NSE</td><td><span class="pill pill-g">{side_lbl}</span></td><td><span class="pill pill-n">CNC</span></td>'
             f'<td class="num"><strong>{h["Qty"]}</strong></td>'
             f'<td class="num">{inr(h["Entry"])}</td><td class="num"><strong>{inr(h["LTP"])}</strong></td>'
             f'<td class="num {d_cls}">{sgn_pct(h["Day_Pct"])}</td>'
@@ -830,7 +839,7 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
         )
 
 
-def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
+def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral: bool = False) -> None:
     theme = THEMES.get(theme_choice, THEMES["Obsidian Dark"])
     pools = load_funds_pools()
 
@@ -939,6 +948,21 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
     vix_txt = f"{vix_now:.2f}" if not math.isnan(vix_now) else "--"
     day_nav_pct = (tot_day_pnl / max(1.0, nav - tot_day_pnl)) * 100.0
 
+    macro_35d = assess_option_event_risk(cal_dte=35)
+    ev_win = macro_35d.get("events_in_window") or []
+    nxt_m = next((e for e in ev_win if e.get("impact") == "HIGH_BLOCK"), None) or macro_35d.get("next_macro_event")
+    macro_chip = ""
+    if not in_options_only and nxt_m:
+        m_days = nxt_m.get("days_away")
+        if m_days is None:
+            try:
+                m_days = (datetime.strptime(nxt_m["date"], "%Y-%m-%d").date() - ist_now().date()).days
+            except Exception:
+                m_days = 99
+        nxt_m = {**nxt_m, "days_away": m_days}
+        m_cls = "pill-r" if nxt_m.get("impact") == "HIGH_BLOCK" else "pill-a"
+        macro_chip = f'<span class="aq-chip">Macro Watch: <strong>{esc(nxt_m["name"])}</strong> <span class="pill {m_cls}">{esc(nxt_m["date"])} ({m_days}d)</span></span>'
+
     rebal_chip = "" if in_options_only else f'<span class="aq-chip">Stocks Rebalance: <strong>{esc(rebal_dt)} 3:25–3:29 PM IST (Live Close)</strong> <span class="pill pill-a">{sessions_left}T / {days_left}d left ({month_sessions} sess)</span></span>'
     render_html(
         f'<div class="aq-ticker">'
@@ -947,9 +971,12 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
         f'<span class="aq-chip">Stocks MTM: <span class="{"pos" if tot_day_pnl>=0 else "neg"}">{tot_day_pnl:+,.2f} ({sgn_pct(day_nav_pct)})</span></span>'
         f'<span class="aq-chip">Brent: <strong>{brent_txt}</strong> <span class="pill {brent_cls}">{"RISK" if brent_cls=="pill-r" else "SAFE"}</span></span>'
         f'<span class="aq-chip">India VIX: <strong>{vix_txt}</strong> <span class="pill {vix_cls}">{"HIGH" if vix_cls=="pill-a" else "CALM"}</span></span>'
-        f'{rebal_chip}'
+        f'{rebal_chip}{macro_chip}'
         f'</div>'
     )
+
+    if (not in_options_only) and nxt_m and int(nxt_m.get("days_away", 99)) <= 7:
+        render_html(f'<div class="aq-alert"><span>🛡️ <strong>Macro / Union Budget Event Shield Active:</strong> {esc(nxt_m["name"])} ({esc(nxt_m["date"])}, {nxt_m["days_away"]}d away) — Options Desk pauses/reduces short risk; see <strong>Mid-Month Guard</strong> for Beta-adjusted NIFTY Put-Spread hedge sizing.</span><span class="pill pill-r">{esc(nxt_m.get("impact", "EVENT"))}</span></div>')
 
     if (not in_options_only) and days_left <= 5:
         msg = (
@@ -999,7 +1026,8 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
 
         # Institutional Risk Scorecard + Dynamic Liquid Cash Yield + Client Audit Export
         liq_info = compute_liquid_cash_overlay(nav_df, tot_idle, regime, nav)
-        mm_active = [a for a in evaluate_midmonth_stock_alerts(holdings, nav) if a["Flag"] != "OK"]
+        shock_home, _ = cached_shock_and_news(tuple(h["Symbol"] for h in holdings))
+        mm_active = [a for a in evaluate_midmonth_stock_alerts(holdings, nav, shock_metrics=shock_home) if a["Flag"] != "OK"]
         sc_card = compute_live_risk_scorecard(nav_df, hist_df)
         mm_badge = f'<span class="pill pill-a">{len(mm_active)} MID-MONTH FLAG</span>' if mm_active else '<span class="pill pill-g">ALL 8 CLEAR</span>'
         sc_c1, sc_c2 = st.columns([3.8, 1.3], gap="small")
@@ -1041,7 +1069,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
                 key="btn_dl_audit_html",
             )
             if not is_client:
-                st.caption("Share Read-Only Link: add `?view=client` to URL")
+                st.caption("Share Client Link: `?view=client` (ya SEBI-neutral `?view=client&neutral=1`)")
 
         col_watch, col_main = st.columns([1.0, 4.1], gap="small")
         with col_watch:
@@ -1062,7 +1090,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
                     )
             render_html(f'<div class="aq-card"><div class="aq-card-hd"><span>FPI 150 Watchlist</span><span class="pill pill-n">TOP 12</span></div>{"".join(watch_rows_html)}</div>')
         with col_main:
-            _render_positions_table(holdings)
+            _render_positions_table(holdings, neutral_mode=is_neutral)
 
     # ==================== TAB 1: PORTFOLIO (All | Stocks | Options) ====================
     elif p_idx == 1:
@@ -1073,7 +1101,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
                 f'<div class="aq-kpi"><div class="aq-kpi-lbl">2. Options (0% Naked Hedged Ledger)</div><div class="aq-kpi-val">{inr(opt_nav)}</div><div class="aq-kpi-sub {"pos" if opt_realized_all>=0 else "neg"}">Pool {inr(pools["options_hedged_inr"])} · Realized {opt_realized_all:+,.2f} · 0% Naked</div></div>'
                 f'</div>'
             )
-            _render_positions_table(holdings)
+            _render_positions_table(holdings, neutral_mode=is_neutral)
 
         elif a_idx == 1:  # Stocks (Cash)
             sub_opts = [
@@ -1087,7 +1115,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
             ]
             s_lbl = pill_selector("StocksSub", sub_opts, key="aq_stk_pill", default_idx=0)
             if s_lbl.startswith("Positions"):
-                _render_positions_table(holdings)
+                _render_positions_table(holdings, neutral_mode=is_neutral)
                 if not is_client:
                     with st.expander("🔒 Month-End Rebalance Desk (Dry-Run Preview & Safety Lock PIN)", expanded=(days_left == 0)):
                         st.caption(
@@ -1149,12 +1177,18 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
                                 f"- **Broker Basket ({ord_win}):** {b_lines}{cas_note}"
                             )
             elif s_lbl == "Mid-Month Guard":
-                mm_rows = evaluate_midmonth_stock_alerts(holdings, nav)
+                shock_map, news_list = cached_shock_and_news(tuple(h["Symbol"] for h in holdings))
+                mm_rows = evaluate_midmonth_stock_alerts(holdings, nav, shock_metrics=shock_map)
+                w_items_mm = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 4)) for h in holdings)
+                ce_mm = cached_corr_and_events(tuple(h["Symbol"] for h in holdings), w_items_mm)
+                tail_h = compute_macro_tail_hedge(nav, ce_mm["port_beta"], nifty_now, nifty_lot=65)
                 m_trs = [
                     f'<tr><td><strong>{esc(r["Symbol"])}</strong></td>'
                     f'<td class="num">{r["Weight_Pct"]:.1f}%</td>'
                     f'<td class="num"><span class="{"pos" if r["PnL_Pct"]>=0 else "neg"}">{r["PnL_Pct"]:+.2f}%</span></td>'
-                    f'<td class="num"><span class="{"pos" if r["Day_Pct"]>=0 else "neg"}">{r["Day_Pct"]:+.2f}%</span></td>'
+                    f'<td class="num"><span class="{"pos" if r["RVOL"]<1.8 else "neg"}">{r["RVOL"]:.2f}x</span></td>'
+                    f'<td class="num"><span class="{"pos" if r["RS3_Pct"]>=0 else "neg"}">{r["RS3_Pct"]:+.2f}%</span></td>'
+                    f'<td class="num"><span class="{"pos" if r["Dist_E50"]>=0 else "neg"}">{r["Dist_E50"]:+.2f}%</span></td>'
                     f'<td class="num">{r["Dist_E200"]:+.2f}%</td>'
                     f'<td><span class="pill {esc(r["Severity"])}">{esc(r["Flag"])}</span></td>'
                     f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(r["Note"])} · <strong>{esc(r["Action_Hint"])}</strong></td></tr>'
@@ -1162,15 +1196,32 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
                 ]
                 render_html(
                     '<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-amber);">'
-                    '<div class="aq-card-hd"><span>🛡️ Mid-Month News Shock, Trend-Break &amp; Spike Profit Watchdog</span><span class="pill pill-g">AUTO TELEGRAM ALERT</span></div>'
+                    '<div class="aq-card-hd"><span>🛡️ Smart Early-Shock Radar (RVOL Distribution · 3D RS · EMA50/200 · News)</span><span class="pill pill-g">EARLY DISTRIBUTION DETECTOR</span></div>'
                     '<div style="font-size:12px;color:var(--aq-muted);line-height:1.6;">'
-                    '<strong>5Y Empirical Proof (FPI 150):</strong> Blind <code>-10% SL</code> (28.75% CAGR) ya <code>+15% Profit Cap</code> (25.20% CAGR) momentum winners ko jaldi bechkar CAGR kam karte hain vs Pure Monthly (<strong>32.46% CAGR</strong>). '
-                    'Sirf <strong>Close &lt; EMA200 Emergency Cut (32.15% CAGR)</strong> ya <strong>+20% Spike 50%-Trim (Min MaxDD -13.48%)</strong> alpha bachate hain — niche se PIN ke saath kabhi bhi Trim/Exit kar sakte hain.'
+                    'Sirf <code>-10%</code> ka wait karne ke bajay (jisme Patanjali / OFSS / Dixon jaisi news pehle footprint chhodti hai), yeh radar <strong>RVOL &ge; 1.8x Selling + 3D RS Collapse vs NIFTY + EMA50 Break + Red Exchange/News Keywords</strong> pakadta hai — jabki normal low-volume dips par false SL nahi lagta.'
                     '</div></div>'
                     '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
-                    '<th>Symbol</th><th class="num">Slot Wt</th><th class="num">Since Entry</th><th class="num">Day %</th>'
-                    '<th class="num">vs EMA200</th><th>Watchdog Flag</th><th>Trigger &amp; Recommended Action</th>'
+                    '<th>Symbol</th><th class="num">Slot Wt</th><th class="num">Since Entry</th><th class="num">RVOL(20)</th>'
+                    '<th class="num">3D RS</th><th class="num">vs EMA50</th><th class="num">vs EMA200</th><th>Early Flag</th><th>Footprint &amp; Recommended Action</th>'
                     f'</tr></thead><tbody>{"".join(m_trs)}</tbody></table></div>'
+                )
+                up_evs = nxt_m
+                ev_all_txt = " · ".join(f'{esc(ev["name"])} ({esc(ev["date"])})' for ev in ev_win) or "None queued"
+                ev_rows_html = "".join(
+                    f'<div class="aq-watch-row"><span><strong>{esc(e["Symbol"])}</strong> · <a href="{esc(e["Link"])}" target="_blank" style="color:var(--aq-text);text-decoration:none;">{esc(e["Title"][:78])}</a></span><span class="pill {esc(e["Severity"])}">{esc(e["Tag"])}</span></div>'
+                    for e in news_list[:6]
+                ) or '<div style="font-size:12px;color:var(--aq-muted);">No major catalyst headlines detected in last 7 days.</div>'
+                bud_txt = ev_all_txt if ev_win else (f'{esc(up_evs["name"])} on {esc(up_evs["date"])} ({up_evs.get("days_away", "--")}d)' if up_evs else "No major macro shock queued")
+                render_html(
+                    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-bottom:10px;">'
+                    f'<div class="aq-card"><div class="aq-card-hd"><span>🏛️ Union Budget / Fed Macro Shield &amp; Put-Spread Defense</span><span class="pill pill-r">ACTIVE EVENT GUARD</span></div>'
+                    f'<div class="aq-watch-row"><span>Next Macro Event</span><strong>{bud_txt}</strong></div>'
+                    f'<div class="aq-watch-row"><span>Cash Beta Exposure (Beta {ce_mm["port_beta"]}×)</span><strong>{inr(tail_h["beta_exposure_inr"])}</strong></div>'
+                    f'<div class="aq-watch-row"><span>NIFTY 1-Lot Tail Shield Coverage</span><strong>{tail_h["one_lot_coverage_pct"]}% ({inr(tail_h["lot_notional_inr"])})</strong></div>'
+                    f'<div class="aq-watch-row"><span>If NIFTY Drops -5% on Budget</span><strong class="neg">Est. -{inr(tail_h["est_5pct_nifty_crash_impact_inr"])} unhedged</strong></div>'
+                    f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:8px;"><strong>Optional Tail Hedge Blueprint:</strong> {esc(tail_h["hedge_strike_hint"])} (use Options Pool only when HIGH_BLOCK / VIX jump; short credits stay FLAT on Budget 2027-02-01).</div></div>'
+                    f'<div class="aq-card"><div class="aq-card-hd"><span>📰 Holdings Red/Green Catalyst News Radar (7D)</span><span class="pill pill-n">ASM · SEBI · JV · ORDERS</span></div>{ev_rows_html}</div>'
+                    '</div>'
                 )
                 if not is_client and holdings:
                     with st.expander("⚡ PIN-Gated Mid-Month Book / Emergency Exit Desk (Individual Stock)", expanded=False):
@@ -1341,7 +1392,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False) -> None:
     # ==================== TAB 2: POSITIONS ====================
     elif p_idx == 2:
         if pos_mode == "Stocks (Cash)":
-            _render_positions_table(holdings)
+            _render_positions_table(holdings, neutral_mode=is_neutral)
         else:
             if opt_ledger_df.empty:
                 render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No active Option positions logged in <code>option_paper_ledger.csv</code> yet. Go to <strong>Portfolio → Options (0% Naked)</strong> to view this week\'s hedged setup.</div>')
@@ -1424,9 +1475,11 @@ def main() -> None:
 
     try:
         view_param = str(st.query_params.get("view", "")).strip().lower()
+        neut_param = str(st.query_params.get("neutral", "")).strip().lower()
     except Exception:
-        view_param = ""
+        view_param, neut_param = "", ""
     is_client = view_param == "client"
+    is_neutral = neut_param in ("1", "true", "yes")
 
     active_theme = st.session_state.get("aq_theme_pill") or "Obsidian Dark"
     t = inject_theme_css(active_theme)
@@ -1434,6 +1487,8 @@ def main() -> None:
     c_brand, c_th, c_auto, c_rf = st.columns([2.5, 5.2, 0.85, 0.85], gap="small")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
+        if is_neutral:
+            sub_badge += ' · Analytical Mode'
         render_html(
             f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0;">'
             f'<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
@@ -1452,11 +1507,11 @@ def main() -> None:
     if auto_live and hasattr(st, "fragment"):
         @st.fragment(run_every=60)
         def _live_frag() -> None:
-            render_dashboard_body(theme_choice, is_client=is_client)
+            render_dashboard_body(theme_choice, is_client=is_client, is_neutral=is_neutral)
 
         _live_frag()
     else:
-        render_dashboard_body(theme_choice, is_client=is_client)
+        render_dashboard_body(theme_choice, is_client=is_client, is_neutral=is_neutral)
 
 
 if __name__ == "__main__":

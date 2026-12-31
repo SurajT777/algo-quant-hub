@@ -15,6 +15,9 @@ import json
 import math
 from pathlib import Path
 import sys
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -45,11 +48,135 @@ from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
 STRESS_JSON = ROOT / "backtests" / "stress_benchmarks.json"
 
+_STOCK_NEWS_ALIAS = {
+    "DIVISLAB": ("divi", "divis"),
+    "LAURUSLABS": ("laurus",),
+    "ETERNAL": ("eternal", "zomato"),
+    "SONACOMS": ("sona", "sonacoms"),
+    "COFORGE": ("coforge",),
+    "LENSKART": ("lenskart",),
+    "PERSISTENT": ("persistent",),
+    "KOTAKBANK": ("kotak",),
+}
 
-def evaluate_midmonth_stock_alerts(holdings: list[dict], equity_inr: float) -> list[dict]:
-    """Flag intra-month Trend Breaks, Severe News Drops, and Parabolic Spike Zones."""
+_RED_NEWS_KW = (
+    "asm-i", "asm action", "esm ", "sebi", "show cause", "gst order", "tax demand",
+    "raid", "fraud", "cancel", "jv ", "termination", "resign", "penalty", "probe",
+    "plunge", "crash", "slump", "tumble", "downgrade", "miss", "observation",
+    "form 483", "warning", "ban", "default", "recall", "fire",
+)
+_GREEN_NEWS_KW = (
+    "order", "contract", "win", "award", "approval", "cleared", "rally", "surge",
+    "jump", "upgrade", "beat", "dividend", "bonus", "split", "buyback", "rebound",
+    "record high", "new high", "f&o segment",
+)
+
+
+def compute_daily_shock_metrics(symbols: tuple[str, ...] | list[str]) -> dict[str, dict]:
+    """Compute RVOL(20), EMA50 distance, 3D Relative Strength vs NIFTY & 1D %."""
+    syms = [str(s).strip() for s in symbols if str(s).strip()]
+    out: dict[str, dict] = {}
+    if not syms:
+        return out
+    try:
+        tkrs = [f"{s}.NS" for s in syms] + ["^NSEI"]
+        raw = yf.download(tkrs, period="4mo", interval="1d", progress=False, auto_adjust=True)
+        if raw is None or raw.empty:
+            return out
+        cm = raw["Close"].ffill(limit=2)
+        vm = raw["Volume"].fillna(0.0) if "Volume" in raw else pd.DataFrame(0.0, index=cm.index, columns=cm.columns)
+        n_ser = cm["^NSEI"].dropna() if "^NSEI" in cm.columns else pd.Series(dtype=float)
+        n_r3 = float(n_ser.pct_change(3).iloc[-1] * 100.0) if len(n_ser) >= 4 else 0.0
+        for s in syms:
+            col = f"{s}.NS"
+            if col not in cm.columns or cm[col].dropna().empty:
+                continue
+            c = cm[col].dropna()
+            v = vm[col].reindex(c.index).fillna(0.0) if col in vm.columns else pd.Series(0.0, index=c.index)
+            last_c = float(c.iloc[-1])
+            r1 = float(c.pct_change(1).iloc[-1] * 100.0) if len(c) >= 2 else 0.0
+            r3 = float(c.pct_change(3).iloc[-1] * 100.0) if len(c) >= 4 else 0.0
+            ema50 = float(c.ewm(span=50, adjust=False).mean().iloc[-1])
+            avg_v20 = float(v.iloc[-21:-1].mean()) if len(v) > 21 else float(v.mean())
+            rvol = float(v.iloc[-1] / avg_v20) if avg_v20 > 0 else 1.0
+            out[s] = {
+                "close": round(last_c, 2),
+                "ema50": round(ema50, 2),
+                "dist_ema50_pct": round(((last_c / ema50) - 1.0) * 100.0, 2) if ema50 > 0 else 0.0,
+                "r1_pct": round(r1, 2),
+                "rs3_pct": round(r3 - n_r3, 2),
+                "rvol": round(rvol, 2),
+            }
+    except Exception:
+        pass
+    return out
+
+
+def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: int = 2) -> list[dict]:
+    """Fetch recent Indian market headlines per held stock via Google News RSS (Red/Green catalyst tagged)."""
+    items_out: list[dict] = []
+    for sym in symbols:
+        su = str(sym).upper().strip()
+        aliases = _STOCK_NEWS_ALIAS.get(su, (su.lower(),))
+        q_str = f"({su} OR {aliases[0]}) NSE share OR stock OR ASM OR SEBI OR JV OR results when:7d"
+        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_str)}&hl=en-IN&gl=IN&ceid=IN:en"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            xml_bytes = urllib.request.urlopen(req, timeout=4).read()
+            root = ET.fromstring(xml_bytes)
+            matched = []
+            for it in root.findall("./channel/item"):
+                title = (it.findtext("title") or "").strip()
+                t_low = title.lower()
+                if not any(a in t_low for a in aliases):
+                    continue
+                pub = (it.findtext("pubDate") or "")[:22].strip()
+                link = (it.findtext("link") or "").strip()
+                tag = "NEUTRAL"
+                sev = "pill-n"
+                if any(k in t_low for k in _RED_NEWS_KW):
+                    tag = "RED CATALYST"
+                    sev = "pill-r"
+                elif any(k in t_low for k in _GREEN_NEWS_KW):
+                    tag = "GREEN CATALYST"
+                    sev = "pill-g"
+                matched.append({"Symbol": su, "Title": title, "Date": pub, "Tag": tag, "Severity": sev, "Link": link})
+                if len(matched) >= max_per_sym and tag != "NEUTRAL":
+                    break
+            matched.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
+            items_out.extend(matched[:max_per_sym])
+        except Exception:
+            continue
+    items_out.sort(key=lambda x: 0 if x["Tag"] == "RED CATALYST" else (1 if x["Tag"] == "GREEN CATALYST" else 2))
+    return items_out
+
+
+def compute_macro_tail_hedge(cash_nav_inr: float, port_beta: float, nifty_spot: float, nifty_lot: int = 65) -> dict:
+    """Size Beta-adjusted NIFTY Put-Spread defense for Budget/Fed/RBI macro weeks."""
+    beta_expo = max(0.0, float(cash_nav_inr)) * max(0.2, float(port_beta))
+    lot_notional = max(1.0, float(nifty_spot) * int(nifty_lot))
+    cov_pct = round(min(100.0, (lot_notional / max(1.0, beta_expo)) * 100.0), 1)
+    est_lots = max(1, round(beta_expo / lot_notional))
+    shock_5_loss = round(beta_expo * 0.05, 2)
+    return {
+        "beta_exposure_inr": round(beta_expo, 2),
+        "lot_notional_inr": round(lot_notional, 2),
+        "suggested_put_spread_lots": est_lots,
+        "one_lot_coverage_pct": cov_pct,
+        "est_5pct_nifty_crash_impact_inr": shock_5_loss,
+        "hedge_strike_hint": f"Buy ATM Put ({round(nifty_spot / 50) * 50:,.0f} PE) + Sell -400pt Put ({round((nifty_spot - 400) / 50) * 50:,.0f} PE)",
+    }
+
+
+def evaluate_midmonth_stock_alerts(
+    holdings: list[dict],
+    equity_inr: float,
+    shock_metrics: dict[str, dict] | None = None,
+) -> list[dict]:
+    """Flag early News/Vol distribution, RS breakdown, EMA50/200 breaks, and Parabolic Spike zones."""
     alerts: list[dict] = []
     tot_eq = max(1.0, float(equity_inr))
+    smap = shock_metrics or {}
     for h in holdings:
         sym = str(h["Symbol"])
         pnl_pct = float(h.get("PnL_Pct", 0.0))
@@ -57,25 +184,41 @@ def evaluate_midmonth_stock_alerts(holdings: list[dict], equity_inr: float) -> l
         dist_e200 = float(h.get("Dist_E200", 0.0))
         wt_pct = (float(h.get("Value", 0.0)) / tot_eq) * 100.0
 
+        sm = smap.get(sym, {})
+        rvol = float(sm.get("rvol", 1.0))
+        rs3 = float(sm.get("rs3_pct", 0.0))
+        dist_e50 = float(sm.get("dist_ema50_pct", 1.0))
+        eff_day = day_pct if day_pct != 0.0 else float(sm.get("r1_pct", 0.0))
+
         flag = "OK"
         severity = "pill-g"
-        note = "Normal trend posture"
+        note = f"RVOL {rvol:.1f}x · 3D RS {rs3:+.1f}% · >EMA50/200"
         action_hint = "Hold till Month-End"
 
         if dist_e200 < 0.0:
             flag = "TREND BREAK"
             severity = "pill-r"
-            note = f"Close {dist_e200:+.1f}% below EMA200"
+            note = f"Close {dist_e200:+.1f}% below EMA200 · RVOL {rvol:.1f}x"
             action_hint = "Emergency Exit candidate (5Y EMA200 cut rule)"
-        elif pnl_pct <= -10.0 or day_pct <= -5.0:
+        elif rvol >= 1.8 and (eff_day <= -3.5 or rs3 <= -5.0 or dist_e50 < 0.0):
+            flag = "NEWS/VOL SHOCK"
+            severity = "pill-r"
+            note = f"Heavy Selling RVOL {rvol:.1f}x · 3D RS {rs3:+.1f}% · EMA50 {dist_e50:+.1f}%"
+            action_hint = "Institutional distribution — Inspect News & Review Cut"
+        elif pnl_pct <= -10.0 or eff_day <= -5.0:
             flag = "CRASH ALERT"
             severity = "pill-r"
-            note = f"Entry {pnl_pct:+.1f}% | Day {day_pct:+.1f}%"
-            action_hint = "Check news/results — Review Cut/Hedge"
-        elif pnl_pct >= 18.0 or wt_pct >= 16.5:
+            note = f"Entry {pnl_pct:+.1f}% | Day {eff_day:+.1f}% · RVOL {rvol:.1f}x"
+            action_hint = "Check news/ASM/JV — Review Emergency Exit"
+        elif rs3 <= -5.0 or dist_e50 < 0.0:
+            flag = "EARLY WEAKNESS"
+            severity = "pill-a"
+            note = f"Lagging NIFTY 3D RS {rs3:+.1f}% · EMA50 {dist_e50:+.1f}% · RVOL {rvol:.1f}x"
+            action_hint = "Watchlist — Early distribution before -10% drop"
+        elif pnl_pct >= 18.0 or wt_pct >= 16.5 or (rvol >= 2.2 and eff_day >= 6.0):
             flag = "SPIKE TRIM"
             severity = "pill-a"
-            note = f"Gain {pnl_pct:+.1f}% | Weight {wt_pct:.1f}%"
+            note = f"Gain {pnl_pct:+.1f}% | Wt {wt_pct:.1f}% | RVOL {rvol:.1f}x"
             action_hint = "Optional 50% Profit Lock -> Cash/LiquidBees"
 
         alerts.append({
@@ -84,8 +227,11 @@ def evaluate_midmonth_stock_alerts(holdings: list[dict], equity_inr: float) -> l
             "Severity": severity,
             "Weight_Pct": round(wt_pct, 1),
             "PnL_Pct": round(pnl_pct, 2),
-            "Day_Pct": round(day_pct, 2),
+            "Day_Pct": round(eff_day, 2),
             "Dist_E200": round(dist_e200, 2),
+            "RVOL": round(rvol, 2),
+            "RS3_Pct": round(rs3, 2),
+            "Dist_E50": round(dist_e50, 2),
             "Note": note,
             "Action_Hint": action_hint,
         })
