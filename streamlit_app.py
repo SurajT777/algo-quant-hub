@@ -23,15 +23,26 @@ if str(ROOT) not in sys.path:
 
 from backtests.angel_connector import (
     fetch_angel_nse_quotes,
+    fetch_angel_option_chain_safe,
+    fetch_angel_option_greeks,
     is_angel_configured,
     is_telegram_configured,
     prepare_angel_cnc_orders,
     send_telegram_alert,
 )
-from backtests.apex_fusion import compute_smc_confirmation, run_auto_immune_audit, run_option_time_machine, scan_holdings_uoa_radar
+from backtests.apex_fusion import (
+    analyze_option_chain_pulse,
+    compute_market_compass_and_spectrum,
+    compute_smc_confirmation,
+    compute_stock_valuation_guard,
+    run_auto_immune_audit,
+    run_option_time_machine,
+    scan_holdings_uoa_radar,
+)
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
 from backtests.institutional_suite import (
     build_client_audit_html,
+    build_client_basket_report_html,
     build_option_payoff_svg,
     compute_daily_shock_metrics,
     compute_holdings_correlation_and_events,
@@ -53,7 +64,7 @@ from backtests.option_desk import (
     evaluate_open_option_positions,
     execute_option_paper_trade,
 )
-from backtests.paper_tracker import preview_rebalance, rebalance_portfolio
+from backtests.paper_tracker import preview_rebalance, rebalance_portfolio, refresh_fpi150_live_signals
 
 BACKTESTS = ROOT / "backtests"
 LEDGER_CSV = BACKTESTS / "paper_ledger.csv"
@@ -616,6 +627,23 @@ def cached_time_machine(sym: str, dte_val: int, tail_hedge: bool, spot_bkt: floa
     return run_option_time_machine(sym, plan, n_sims=10000, seed=19)
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_compass_and_val(syms: tuple[str, ...], vix_bkt: float | None, vix_chg_bkt: float | None) -> tuple[dict, dict[str, dict]]:
+    return compute_market_compass_and_spectrum(syms, vix_now=vix_bkt, vix_chg_pct=vix_chg_bkt), compute_stock_valuation_guard(syms)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_option_pulse(sym: str, spot_val: float, dte_val: int, lot_sz: int) -> dict:
+    chain = fetch_angel_option_chain_safe(sym, spot=spot_val, dte=int(dte_val))
+    greeks = fetch_angel_option_greeks(sym, chain.get("expiry", "")) if (chain.get("ok") and chain.get("expiry")) else {}
+    return analyze_option_chain_pulse(sym, spot=spot_val, lot_size=int(lot_sz), oi_chain=chain, greeks=greeks)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_fresh_fpi_scan() -> tuple[pd.DataFrame, dict]:
+    return refresh_fpi150_live_signals(use_live_yf=True, write_csv=False)
+
+
 def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
     return next_month_rebalance_info(as_of_str, last_rebalance_str=last_rebalance_str)
 
@@ -841,6 +869,37 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
                 f'{payoff_svg}</div>'
                 f'{tm_html}'
             )
+            pulse_res = cached_option_pulse(opt_sym, float(op["spot"]), int(opt_dte), int(op["lot_size"]))
+            if pulse_res.get("ok") and pulse_res.get("rows"):
+                ag = pulse_res.get("atm_greeks") or {}
+                ce_g, pe_g = ag.get("CE") or {}, ag.get("PE") or {}
+                g_chip = (
+                    f' · ATM {ag.get("atm_strike", 0):,.0f} CE IV {ce_g.get("iv", "--")}% (Δ {ce_g.get("delta", "--")}) / PE IV {pe_g.get("iv", "--")}% (Δ {pe_g.get("delta", "--")})'
+                    if (ce_g.get("iv") or pe_g.get("iv"))
+                    else ""
+                )
+                p_trs = []
+                for pr in pulse_res["rows"]:
+                    sc_cls = "pill-r" if pr["Burst"] else ("pill-a" if pr["Score"] >= 65 else "pill-n")
+                    pc_cls = "pos" if pr["Prem_Pct"] >= 0 else "neg"
+                    iv_s = f'{pr["IV"]}%' if pr["IV"] is not None else "--"
+                    dl_s = f'{pr["Delta"]}' if pr["Delta"] is not None else "--"
+                    p_trs.append(
+                        f'<tr><td><strong>{pr["Strike"]:,.0f} {esc(pr["Kind"])}</strong> <span style="color:var(--aq-muted);font-size:10.5px;">({esc(pr["Moneyness"])})</span></td>'
+                        f'<td><span class="pill {sc_cls}">{esc(pr["Flow_Label"])}</span></td>'
+                        f'<td class="num"><strong>{pr["Score"]}</strong></td>'
+                        f'<td class="num">{inr(pr["LTP"])} (<span class="{pc_cls}">{pr["Prem_Pct"]:+.1f}%</span>)</td>'
+                        f'<td class="num">{pr["Vol_OI"]}x ({int(pr["Vol_Lots"])}L/{int(pr["OI_Lots"])}L)</td>'
+                        f'<td class="num">{iv_s} / {dl_s}</td>'
+                        f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(pr["Insight"])}</td></tr>'
+                    )
+                render_html(
+                    f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🔥 Apex v2 Option Pulse &amp; Live Angel Greeks ({esc(pulse_res["expiry"])}{g_chip})</span><span class="pill pill-g">4-WAY + LOW-BASE GUARD</span></div>'
+                    f'<table class="aq-tbl"><thead><tr><th>Strike</th><th>Option Flow</th><th class="num">Score</th><th class="num">LTP (Day%)</th><th class="num">Vol/OI</th><th class="num">IV / Delta</th><th class="aq-wrap">Read</th></tr></thead>'
+                    f'<tbody>{"".join(p_trs)}</tbody></table></div>'
+                )
+            else:
+                render_html(f'<div class="aq-card" style="margin-bottom:10px;font-size:11.8px;color:var(--aq-muted);"><strong>Apex v2 Live Option Flow &amp; Angel Greeks:</strong> {esc(pulse_res.get("reason", "Standby outside live session"))}</div>')
         else:
             gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event / Corp-Action Guard Blocked ({ev.get('action', 'Major Event')})"
             render_html(f'<div class="aq-alert"><span><strong>{esc(gate_msg)}:</strong> Option selling paused — Stay Flat.</span></div>')
@@ -1208,7 +1267,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 f"Positions ({len(holdings)})",
                 "Mid-Month Guard",
                 "Risk, Beta & Events",
-                "Stress Test & Sizer",
+                "Client Basket & Stress Test",
                 f"Sectors ({len(sec_df)})",
                 f"Closed Trades ({len(hist_df)})",
                 "Rules & Costing",
@@ -1282,6 +1341,21 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 w_items_mm = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 2)) for h in holdings)
                 ce_mm = cached_corr_and_events(tuple(h["Symbol"] for h in holdings), w_items_mm)
                 tail_h = compute_macro_tail_hedge(nav, ce_mm["port_beta"], nifty_now, nifty_lot=65)
+                vix_bkt = round(float(vix_now), 1) if not math.isnan(vix_now) else None
+                comp_res, val_map = cached_compass_and_val(tuple(h["Symbol"] for h in holdings), vix_bkt, None)
+                comp_idx = comp_res.get("indices") or {}
+                ni_c, bn_c = comp_idx.get("^NSEI") or {}, comp_idx.get("^NSEBANK") or {}
+                ni_st = f'{"ABV" if ni_c.get("above_e20") else "BLW"} EMA20 ({ni_c.get("chg_pct", 0):+.2f}%)' if ni_c else "--"
+                bn_st = f'{"ABV" if bn_c.get("above_e20") else "BLW"} EMA20 ({bn_c.get("chg_pct", 0):+.2f}%)' if bn_c else "--"
+                render_html(
+                    f'<div class="aq-ticker" style="margin-bottom:10px;">'
+                    f'<span class="aq-chip">🧭 Market Compass: <span class="pill {comp_res["regime_cls"]}">{esc(comp_res["regime"])}</span></span>'
+                    f'<span class="aq-chip">NIFTY: <strong>{ni_st}</strong></span>'
+                    f'<span class="aq-chip">BANKNIFTY: <strong>{bn_st}</strong></span>'
+                    f'<span class="aq-chip">FPI Breadth: <strong>{comp_res["breadth_pct"]}% Advancing</strong></span>'
+                    f'<span class="aq-chip">VIX Fear Gate: <strong class="{"neg" if comp_res["vix_fear"] else "pos"}">{"ALERT" if comp_res["vix_fear"] else "CALM"}</strong></span>'
+                    f'</div>'
+                )
                 m_trs = [
                     f'<tr><td><strong>{esc(r["Symbol"])}</strong></td>'
                     f'<td class="num">{r["Weight_Pct"]:.1f}%</td>'
@@ -1324,26 +1398,36 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     '</div>'
                 )
                 smc_map, uoa_rows = cached_apex_intel(tuple(h["Symbol"] for h in holdings))
+                c_per = comp_res.get("per_stock") or {}
                 uoa_tr_list = []
                 for u in uoa_rows:
                     pw_s = f'{u["Put_Wall"]:,.0f}' if u["Put_Wall"] else "--"
                     cw_s = f'{u["Call_Wall"]:,.0f}' if u["Call_Wall"] else "--"
                     smc_u = smc_map.get(u["Symbol"]) or {}
+                    cp_u = c_per.get(u["Symbol"]) or {}
+                    vl_u = val_map.get(u["Symbol"]) or {}
+                    tm_v = f'{cp_u["TM_RVOL"]:.2f}x' if cp_u.get("TM_RVOL") is not None else "--"
+                    ct_v = cp_u.get("Cartel_Tag", "NORMAL")
+                    ct_cls = "pill-g" if ct_v == "BULL CARTEL" else ("pill-r" if ct_v == "BEAR RAID" else ("pill-a" if ct_v == "VOL SHOCKER" else "pill-n"))
+                    ext_s = f' ({cp_u["Ext_ATR"]:+.1f} ATR)' if cp_u.get("Ext_ATR") is not None else ""
+                    peg_s = f'PEG {vl_u["PEG"]}' if vl_u.get("PEG") is not None else f'PE {vl_u.get("PE") or "--"}'
+                    roe_s = f'ROE {vl_u["ROE_Pct"]}%' if vl_u.get("ROE_Pct") is not None else "ROE --"
+                    grm_s = f'Grm ₹{vl_u["Graham"]:,.0f}' if vl_u.get("Graham") is not None else ""
                     uoa_tr_list.append(
                         f'<tr><td><strong>{esc(u["Symbol"])}</strong> <span class="pill pill-n">{esc(u["Segment"])}</span></td>'
-                        f'<td>{esc(u["Lot"])}</td><td>{esc(u["Expiry"])}</td>'
-                        f'<td class="num">{u["PCR"] if u["PCR"] is not None else "--"}</td>'
-                        f'<td class="num">{pw_s} / {cw_s}</td>'
-                        f'<td><span class="pill {esc(u["Severity"])}">{esc(u["Flow_Bias"])}</span></td>'
+                        f'<td><span class="pill {ct_cls}">{esc(ct_v)}</span> <span style="color:var(--aq-muted);font-size:11px;">TM {tm_v}</span></td>'
+                        f'<td><strong>{esc(cp_u.get("Spectrum", "--"))}</strong><span style="color:var(--aq-muted);font-size:10.5px;">{ext_s}</span></td>'
+                        f'<td class="num">{pw_s} / {cw_s} <span style="color:var(--aq-muted);font-size:10.5px;">(PCR {u["PCR"] if u["PCR"] is not None else "--"})</span></td>'
                         f'<td>{esc(smc_u.get("Stage", "--"))} · <strong>{esc(smc_u.get("Structure", "--"))}</strong> <span class="pill {esc(smc_u.get("Severity", "pill-n"))}">SMC {smc_u.get("SMC_Score", "--")}</span></td>'
-                        f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(u["Note"])}</td></tr>'
+                        f'<td style="font-size:11px;"><strong>{peg_s}</strong> · {roe_s} <span style="color:var(--aq-muted);">{grm_s}</span></td>'
+                        f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(u["Note"])}</td></tr>'
                     )
                 uoa_trs = "".join(uoa_tr_list)
                 render_html(
-                    '<div class="aq-card" style="margin-bottom:8px;"><div class="aq-card-hd"><span>🔍 ApexScreener Fusion: Pre-News Derivatives UOA Radar + SMC Structure Confirmation</span><span class="pill pill-g">NSE F&amp;O MASTER + V25 SMC</span></div></div>'
+                    '<div class="aq-card" style="margin-bottom:8px;"><div class="aq-card-hd"><span>🔍 Apex v2 Quant Fusion: Time-Matched RVOL · Swing Spectrum · UOA Walls · V25 SMC · Graham/PEG Guard</span><span class="pill pill-g">5-ENGINE STACK</span></div></div>'
                     '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
-                    '<th>Symbol &amp; Seg</th><th>Lot</th><th>Expiry</th><th class="num">PCR</th>'
-                    '<th class="num">Put / Call Wall</th><th>Pre-News F&amp;O Flow</th><th>SMC V25 (Stage · BOS/OB)</th><th>Derivatives / Flow Read</th>'
+                    '<th>Symbol &amp; Seg</th><th>Intraday Flow (5m TM)</th><th>Swing Spectrum</th>'
+                    '<th class="num">Put / Call Wall</th><th>SMC V25</th><th>Valuation Guard</th><th class="aq-wrap">Derivatives Read</th>'
                     f'</tr></thead><tbody>{uoa_trs}</tbody></table></div>'
                 )
                 if not is_client and holdings:
@@ -1441,7 +1525,95 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     f'<div class="aq-tbl-wrap"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>📐 ApexScreener V25 SMC Structure Breakdown</span><span class="pill pill-n">BOS · OB · FVG</span></div><table class="aq-tbl"><thead><tr><th>Symbol</th><th>Stage</th><th>Structure</th><th>Zone</th><th>Liquidity</th><th class="num">Score</th><th>Verdict</th></tr></thead><tbody>{smc_trs}</tbody></table></div>'
                     '</div>'
                 )
-            elif s_lbl == "Stress Test & Sizer":
+            elif s_lbl == "Client Basket & Stress Test":
+                render_html(
+                    '<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-accent);">'
+                    '<div class="aq-card-hd"><span>💼 Client Basket Builder (Generate Live Anytime — Mid-Month Onboarding or Exact Replication)</span><span class="pill pill-g">LIVE PRICES + BROKER FEES</span></div>'
+                    '<div style="font-size:12px;color:var(--aq-muted);">Kisi bhi client ke liye kisi bhi din (chahe mahine ke beech mein) naya NSE Cash Top-8 basket banayein — exact share quantities, brokerage/STT aur optional Hedged Option lots ke saath PDF/CSV download karein.</div>'
+                    '</div>'
+                )
+                cb1, cb2, cb3, cb4 = st.columns([1.4, 1.4, 1.2, 1.2], gap="small")
+                with cb1:
+                    client_label = st.text_input("Client Name / Reference", value="New Client Proposal", key="inp_cli_name")
+                with cb2:
+                    basket_src = st.selectbox("Basket Selection Mode", ["Replicate Active Model Top-8", "Fresh Live FPI 150 Top-8 (Today)"], index=0, key="sel_cli_src")
+                with cb3:
+                    client_cash = st.number_input("Cash Basket Capital ₹", min_value=100000.0, max_value=100000000.0, step=100000.0, value=1000000.0, key="inp_sizer_cash")
+                with cb4:
+                    client_opt = st.number_input("Optional Hedged Options Pool ₹", min_value=0.0, max_value=100000000.0, step=200000.0, value=float(client_cash * 2.0), key="inp_sizer_opt")
+
+                basket_picks = holdings
+                if basket_src.startswith("Fresh"):
+                    with st.spinner("Scanning live NIFTY INDIA FPI 150 rankings for fresh client basket..."):
+                        fresh_sig, fresh_info = cached_fresh_fpi_scan()
+                    buys_sig = fresh_sig[fresh_sig["Signal"].astype(str).str.startswith("BUY")].head(8) if not fresh_sig.empty else pd.DataFrame()
+                    if not buys_sig.empty:
+                        fresh_picks = []
+                        for _, sr in buys_sig.iterrows():
+                            sym_s = str(sr["Symbol"]).upper()
+                            _, s_px, _, _, _ = prices.get(sym_s, (as_of, float(sr["Close"]), float(sr["Close"]), 0.0, 0.0))
+                            sc_v = sr.get("RiskAdj_Score", "--")
+                            fresh_picks.append({
+                                "Symbol": sym_s,
+                                "Industry": str(sr.get("Industry", "")),
+                                "LTP": s_px if (s_px and s_px > 0) else float(sr["Close"]),
+                                "Reason": f"Live FPI 150 ({fresh_info.get('as_of', as_of)}) | Score {sc_v} | {sr.get('Industry', '')}",
+                            })
+                        basket_picks = fresh_picks
+
+                sim_opt = cached_opt_plan("NIFTY", 5)
+                sim = simulate_client_capital(client_cash, basket_picks, client_opt, sim_opt)
+                sz_trs = "".join(
+                    f'<tr><td><strong>{esc(r["Symbol"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(r.get("Industry", ""))}</div></td>'
+                    f'<td class="num">{inr(r["LTP"])}</td><td class="num"><strong>{r["Qty"]}</strong></td>'
+                    f'<td class="num">{inr(r["Deployed_INR"])}</td><td class="num">{inr(r["Est_Charges_INR"])}</td>'
+                    f'<td class="num">{inr(r["Idle_INR"])}</td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(r.get("Basis", ""))}</td></tr>'
+                    for r in sim["rows"]
+                )
+                render_html(
+                    f'<div class="aq-kpi-grid" style="margin-top:6px;">'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Simulated Cash Deployment</div><div class="aq-kpi-val">{inr(sim["deployed_inr"])}</div><div class="aq-kpi-sub pos">{sim["deploy_pct"]}% deployed · Fee {inr(sim["charges_inr"])}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Cash + LiquidBees Yield</div><div class="aq-kpi-val">{inr(sim["idle_inr"])}</div><div class="aq-kpi-sub pos">Est. +{inr(sim["liquid_yr_inr"])}/yr @ 6.5%</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled NIFTY Option Lots</div><div class="aq-kpi-val">{sim["opt_lots"]} Lots</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Margin {inr(sim["opt_margin_used_inr"])} · {esc(sim["opt_strategy"])}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled Weekly Hedged Credit</div><div class="aq-kpi-val pos">{inr(sim["opt_weekly_credit_inr"])}</div><div class="aq-kpi-sub neg">Hard Max Loss {inr(sim["opt_max_loss_inr"])}</div></div>'
+                    f'</div>'
+                    '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr><th>Top-8 Stock</th><th class="num">LTP</th><th class="num">Buy Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th><th class="aq-wrap">Selection Basis</th></tr></thead>'
+                    f'<tbody>{sz_trs}</tbody></table></div>'
+                )
+                sc_cli = compute_live_risk_scorecard(nav_df, hist_df)
+                cli_html = build_client_basket_report_html(
+                    client_name=client_label,
+                    basket_mode=basket_src,
+                    as_of=as_of,
+                    sim=sim,
+                    nifty_now=nifty_now,
+                    regime=regime,
+                    scorecard=sc_cli,
+                )
+                cli_csv = pd.DataFrame([
+                    {"Exchange": "NSE", "Symbol": r["Symbol"], "Side": "BUY", "Qty": r["Qty"], "OrderType": "CNC", "Est_LTP": r["LTP"], "Est_Value_INR": r["Deployed_INR"], "Est_Fees_INR": r["Est_Charges_INR"]}
+                    for r in sim["rows"]
+                ]).to_csv(index=False)
+                dl1, dl2 = st.columns(2, gap="small")
+                with dl1:
+                    st.download_button(
+                        "📄 Download Client Basket Proposal (.html/PDF)",
+                        data=cli_html.encode("utf-8"),
+                        file_name=f"Client_Basket_{as_of}.html",
+                        mime="text/html",
+                        use_container_width=True,
+                        key="btn_dl_cli_prop",
+                    )
+                with dl2:
+                    st.download_button(
+                        "📊 Download Broker Execution Basket (.csv)",
+                        data=cli_csv.encode("utf-8"),
+                        file_name=f"Client_Basket_Orders_{as_of}.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                        key="btn_dl_cli_csv",
+                    )
+
                 bench = load_stress_benchmarks()
                 eps = bench.get("episodes", [])
                 ep_rows = "".join(
@@ -1461,37 +1633,15 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     for a in mm_ab
                 )
                 render_html(
-                    '<div class="aq-card" style="margin-bottom:10px;"><div class="aq-card-hd"><span>1. Verified 5Y Market Crash &amp; Volatility Stress Tests (FPI 150)</span><span class="pill pill-g">ACTUAL BACKTEST DATA</span></div></div>'
+                    '<div class="aq-card" style="margin:12px 0 10px;"><div class="aq-card-hd"><span>Verified 5Y Market Crash &amp; Mid-Month Exit Stress Backtests (FPI 150)</span><span class="pill pill-g">ACTUAL BACKTEST DATA</span></div></div>'
                     '<div class="aq-tbl-wrap" style="margin-bottom:12px;"><table class="aq-tbl"><thead><tr>'
                     '<th>Market Episode</th><th>Window</th><th class="num">FPI 150 Port %</th><th class="num">NIFTY 50 %</th>'
                     '<th class="num">Port MaxDD</th><th class="num">NIFTY MaxDD</th><th class="num">Alpha</th>'
                     f'</tr></thead><tbody>{ep_rows}</tbody></table></div>'
-                    '<div class="aq-tbl-wrap" style="margin-bottom:14px;"><table class="aq-tbl"><thead><tr>'
+                    '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
                     '<th>Mid-Month Exit / Profit Rule Backtest (2022–2026)</th><th class="num">Post-Tax CAGR</th><th class="num">MaxDD</th>'
                     '<th class="num">Sharpe</th><th class="num">Calmar</th><th class="num">Worst 12M</th><th class="num">Exits</th><th>Quant Verdict</th>'
                     f'</tr></thead><tbody>{ab_rows}</tbody></table></div>'
-                )
-                sz1, sz2 = st.columns([1.8, 1.8], gap="small")
-                with sz1:
-                    client_cash = st.number_input("2. Client Stocks (Cash) Ticket Size ₹", min_value=100000.0, max_value=100000000.0, step=100000.0, value=1000000.0, key="inp_sizer_cash")
-                with sz2:
-                    client_opt = st.number_input("Scaled Hedged Options Pool ₹ (0% Naked)", min_value=0.0, max_value=100000000.0, step=200000.0, value=float(client_cash * 2.0), key="inp_sizer_opt")
-                sim_opt = cached_opt_plan("NIFTY", 5)
-                sim = simulate_client_capital(client_cash, holdings, client_opt, sim_opt)
-                sz_trs = "".join(
-                    f'<tr><td><strong>{esc(r["Symbol"])}</strong></td><td class="num">{inr(r["LTP"])}</td><td class="num"><strong>{r["Qty"]}</strong></td>'
-                    f'<td class="num">{inr(r["Deployed_INR"])}</td><td class="num">{inr(r["Est_Charges_INR"])}</td><td class="num">{inr(r["Idle_INR"])}</td></tr>'
-                    for r in sim["rows"]
-                )
-                render_html(
-                    f'<div class="aq-kpi-grid" style="margin-top:6px;">'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Simulated Cash Deployment</div><div class="aq-kpi-val">{inr(sim["deployed_inr"])}</div><div class="aq-kpi-sub pos">{sim["deploy_pct"]}% deployed · Fee {inr(sim["charges_inr"])}</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Cash + LiquidBees Yield</div><div class="aq-kpi-val">{inr(sim["idle_inr"])}</div><div class="aq-kpi-sub pos">Est. +{inr(sim["liquid_yr_inr"])}/yr @ 6.5%</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled NIFTY Option Lots</div><div class="aq-kpi-val">{sim["opt_lots"]} Lots</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Margin {inr(sim["opt_margin_used_inr"])} · {esc(sim["opt_strategy"])}</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled Weekly Hedged Credit</div><div class="aq-kpi-val pos">{inr(sim["opt_weekly_credit_inr"])}</div><div class="aq-kpi-sub neg">Hard Max Loss {inr(sim["opt_max_loss_inr"])}</div></div>'
-                    f'</div>'
-                    '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr><th>Top-8 Stock</th><th class="num">LTP</th><th class="num">Exact CNC Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th></tr></thead>'
-                    f'<tbody>{sz_trs}</tbody></table></div>'
                 )
             elif s_lbl.startswith("Sectors"):
                 scards = []

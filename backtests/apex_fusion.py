@@ -12,7 +12,8 @@ Combines institutional signals from `apex_screener` directly into Algo Quant Ter
    F&O master coverage & immutable Git commit fingerprint.
 """
 
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -29,6 +30,7 @@ if str(ROOT) not in sys.path:
 from backtests.angel_connector import (
     fetch_angel_nse_quotes,
     fetch_angel_option_chain_safe,
+    fetch_angel_option_greeks,
     get_compact_scrip_cache,
     is_angel_configured,
 )
@@ -535,3 +537,375 @@ def run_option_time_machine(symbol: str, plan: dict, n_sims: int = 10000, seed: 
         "verdict": verdict,
         "verdict_cls": verdict_cls,
     }
+
+
+def classify_oi_flow_row(ltp_chg_pct: float, spot_chg_pct: float, vol_lots: float, oi_lots: float, strike: float, spot: float, kind: str, low_base: bool) -> tuple[str, str]:
+    """Classify single-snapshot live option activity honestly without fabricating previous-day OI deltas."""
+    vol_oi = vol_lots / max(1.0, oi_lots)
+    p = round(float(ltp_chg_pct), 2)
+    s = round(float(spot_chg_pct), 2)
+    if kind == "CE":
+        if p >= 8.0 and (s >= 0.15 or vol_oi >= 0.6):
+            q = "Call Buying / Momentum"
+        elif p <= -8.0 and strike > spot:
+            q = "Call Writing / Cap"
+        elif p > 0:
+            q = "Short Covering / Lift"
+        else:
+            q = "Long Unwinding / Cool"
+    else:
+        if p >= 8.0 and (s <= -0.15 or vol_oi >= 0.6):
+            q = "Put Buying / Hedging"
+        elif p <= -8.0 and strike < spot:
+            q = "Put Writing / Support"
+        elif p > 0:
+            q = "Defensive Demand"
+        else:
+            q = "Put Unwinding / Easing"
+    if low_base:
+        q += " (Low Base <50L)"
+    return q, f"{kind} {strike:,.0f}: Prem {p:+.1f}% · Vol/OI {vol_oi:.2f}x · OI {oi_lots:,.0f}L"
+
+
+def analyze_option_chain_pulse(
+    symbol: str,
+    spot: float,
+    lot_size: int,
+    oi_chain: dict | None = None,
+    greeks: dict | None = None,
+    spot_chg_pct: float = 0.0,
+) -> dict:
+    """Apex v2 4-way Unusual Option Activity (0-100) + ATM Momentum Burst + Angel Greeks."""
+    sym = str(symbol).strip().upper()
+    sq = (oi_chain or {}).get("strike_quotes") or {}
+    g_map = greeks if greeks is not None else (
+        fetch_angel_option_greeks(sym, oi_chain.get("expiry", "")) if (oi_chain and oi_chain.get("ok") and oi_chain.get("expiry")) else {}
+    )
+    if not sq or spot <= 0:
+        return {"ok": False, "rows": [], "atm_greeks": {}, "reason": "Live Angel Option Chain unavailable (off-market / fallback)."}
+
+    lot = max(1, int(lot_size or 1))
+    strikes = sorted({float(k) for k, _ in sq})
+    diffs = sorted(strikes[i + 1] - strikes[i] for i in range(len(strikes) - 1) if strikes[i + 1] > strikes[i])
+    step = diffs[len(diffs) // 2] if diffs else 50.0
+    atm_k = min(strikes, key=lambda k: abs(k - spot))
+
+    candidates: list[dict] = []
+    for (k, kd), v in sq.items():
+        ltp = float(v.get("ltp") or 0.0)
+        oi_lots = float(v.get("oi") or 0.0) / lot
+        vol_lots = float(v.get("volume") or 0.0) / lot
+        if oi_lots < 50.0 and vol_lots < 20.0:
+            continue
+        if 0 < ltp < 0.65:
+            continue
+        dist_pct = ((k - spot) / spot) * 100.0
+        if abs(dist_pct) > 7.5:
+            continue
+
+        low_base = oi_lots < 50.0
+        p_chg = float(v.get("ltp_chg_pct") or 0.0)
+        vol_ratio = vol_lots / max(1.0, oi_lots)
+        near_atm = abs(k - atm_k) <= step * 1.15
+
+        other = sq.get((k, "PE" if kd == "CE" else "CE")) or {}
+        opp_oi_lots = float(other.get("oi") or 0.0) / lot
+        hi, lo, opn = float(v.get("high") or ltp), float(v.get("low") or ltp), float(v.get("open") or ltp)
+        day_pos = (ltp - lo) / (hi - lo) if hi > lo > 0 else 0.5
+
+        aligned = (spot_chg_pct >= 0.20 and p_chg >= 5.0) if kd == "CE" else (spot_chg_pct <= -0.20 and p_chg >= 5.0)
+        burst = bool(near_atm and ltp >= 1.5 and p_chg >= 5.0 and oi_lots >= 80.0 and aligned and (vol_ratio >= 0.65 or day_pos >= 0.72))
+
+        score_vol = min(22.0, 7.5 * math.log1p(max(0.0, vol_ratio))) + min(12.0, 3.0 * math.log10(max(1.0, vol_lots / 15.0)))
+        score_oi = min(20.0, 5.0 * math.log10(max(1.0, oi_lots / 20.0))) * (0.45 if low_base else 1.0)
+        score_pa = min(22.0, 4.5 * math.log1p(abs(p_chg) / 2.5) + max(0.0, day_pos * 4.0))
+        score_mny = max(4.0, 18.0 - abs(dist_pct) * 2.2)
+        raw_score = score_vol + score_oi + score_pa + score_mny + (6.0 if burst else 0.0)
+        score = int(round(max(0.0, min(100.0, raw_score))))
+
+        moneyness = "ATM" if abs(k - spot) <= step * 0.55 else (f"{'OTM' if ((kd=='CE' and k>spot) or (kd=='PE' and k<spot)) else 'ITM'} {max(1, round(abs(k - spot) / step))}")
+        label, insight = classify_oi_flow_row(p_chg, spot_chg_pct, vol_lots, oi_lots, k, spot, kd, low_base)
+        gk = g_map.get((float(k), kd)) or {}
+
+        candidates.append({
+            "Strike": float(k),
+            "Kind": kd,
+            "Moneyness": moneyness,
+            "Flow_Label": "ATM MOMENTUM BURST" if burst else label,
+            "Burst": burst,
+            "Score": score,
+            "LTP": round(ltp, 2),
+            "Prem_Pct": round(p_chg, 2),
+            "OI_Lots": round(oi_lots, 0),
+            "Vol_Lots": round(vol_lots, 0),
+            "Vol_OI": round(vol_ratio, 2),
+            "IV": round(float(gk["iv"]), 2) if gk.get("iv") else None,
+            "Delta": round(float(gk["delta"]), 3) if gk.get("delta") is not None else None,
+            "Theta": round(float(gk["theta"]), 2) if gk.get("theta") is not None else None,
+            "Insight": insight,
+        })
+
+    candidates.sort(key=lambda r: (r["Burst"], r["Score"], r["Vol_OI"]), reverse=True)
+    atm_g = {
+        "CE": g_map.get((float(atm_k), "CE")) or {},
+        "PE": g_map.get((float(atm_k), "PE")) or {},
+        "atm_strike": atm_k,
+    }
+    return {
+        "ok": True,
+        "symbol": sym,
+        "expiry": (oi_chain or {}).get("expiry", ""),
+        "atm_strike": atm_k,
+        "atm_greeks": atm_g,
+        "rows": candidates[:8],
+    }
+
+
+def _compute_time_matched_rvol_single(df_5m: pd.DataFrame) -> tuple[float | None, bool | None, str]:
+    """Compare last 3 completed 5m bars vs same IST clock window on prior sessions."""
+    if df_5m is None or df_5m.empty or "Close" not in df_5m or "Volume" not in df_5m:
+        return None, None, "No intraday 5m volume"
+    work = df_5m.dropna(subset=["Close", "Volume"]).copy()
+    if work.empty:
+        return None, None, "No intraday 5m bars"
+    idx = pd.to_datetime(work.index)
+    if idx.tz is None:
+        idx = idx.tz_localize("UTC").tz_convert("Asia/Kolkata")
+    else:
+        idx = idx.tz_convert("Asia/Kolkata")
+    work.index = idx
+
+    open_min = 9 * 60 + 15
+    close_min = 15 * 60 + 25
+    by_day: dict[object, dict[int, float]] = {}
+    last_day = work.index[-1].date()
+    last_day_df = work[work.index.date == last_day]
+
+    for ts, row in work.iterrows():
+        m = ts.hour * 60 + ts.minute
+        if open_min <= m <= close_min:
+            slot = (m - open_min) // 5
+            d = ts.date()
+            by_day.setdefault(d, {})
+            by_day[d][slot] = by_day[d].get(slot, 0.0) + float(row["Volume"])
+
+    if last_day not in by_day or not by_day[last_day]:
+        return None, None, "No NSE session bars"
+    done_slots = sorted(s for s, v in by_day[last_day].items() if v > 0)
+    if len(done_slots) < 2:
+        return None, None, "Too few 5m slots"
+    win_slots = done_slots[-3:]
+    cur_vol = sum(by_day[last_day].get(s, 0.0) for s in win_slots)
+    prior_days = [d for d in sorted(by_day) if d < last_day and len(by_day[d]) >= 45][-10:]
+    if not prior_days:
+        return None, None, "Insufficient prior 5m baselines"
+    prior_vols = [sum(by_day[d].get(s, 0.0) for s in win_slots) for d in prior_days]
+    med = float(np.median(prior_vols))
+    tm_rvol = round(cur_vol / med, 2) if med > 0 else None
+
+    v_sum = float(last_day_df["Volume"].sum())
+    if v_sum > 0 and all(col in last_day_df for col in ("High", "Low", "Close")):
+        tp = (last_day_df["High"] + last_day_df["Low"] + last_day_df["Close"]) / 3.0
+        vwap = float((tp * last_day_df["Volume"]).sum() / v_sum)
+        above_vwap = float(last_day_df["Close"].iloc[-1]) >= vwap
+    else:
+        above_vwap = None
+    m0 = open_min + win_slots[0] * 5
+    m1 = open_min + (win_slots[-1] + 1) * 5
+    lbl = f"{m0 // 60:02d}:{m0 % 60:02d}-{m1 // 60:02d}:{m1 % 60:02d}"
+    return tm_rvol, above_vwap, lbl
+
+
+def compute_market_compass_and_spectrum(
+    symbols: list[str] | tuple[str, ...],
+    vix_now: float | None = None,
+    vix_chg_pct: float | None = None,
+) -> dict:
+    """Apex v2 Compass Regime + Time-Matched RVOL (Cartel/Raid) + Swing Spectrum stages."""
+    syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
+    tkrs_d = list(dict.fromkeys([f"{s}.NS" for s in syms] + ["^NSEI", "^NSEBANK"]))
+
+    raw_d = pd.DataFrame()
+    raw_5m = pd.DataFrame()
+    try:
+        raw_d = yf.download(tkrs_d, period="6mo", interval="1d", progress=False, auto_adjust=True, threads=True)
+    except Exception:
+        pass
+    if syms:
+        try:
+            raw_5m = yf.download([f"{s}.NS" for s in syms], period="12d", interval="5m", progress=False, auto_adjust=True, threads=True)
+        except Exception:
+            pass
+
+    def _get_series(df: pd.DataFrame, field: str, col: str) -> pd.Series:
+        if df is None or df.empty:
+            return pd.Series(dtype=float)
+        if isinstance(df.columns, pd.MultiIndex):
+            if field in df.columns.get_level_values(0) and col in df[field].columns:
+                return df[field][col].dropna()
+            return pd.Series(dtype=float)
+        return df[field].dropna() if field in df.columns else pd.Series(dtype=float)
+
+    idx_info: dict[str, dict] = {}
+    for ix in ("^NSEI", "^NSEBANK"):
+        ser = _get_series(raw_d, "Close", ix)
+        if len(ser) >= 22:
+            px = float(ser.iloc[-1])
+            prev = float(ser.iloc[-2])
+            e20 = float(ser.ewm(span=20, adjust=False).mean().iloc[-1])
+            idx_info[ix] = {"close": px, "chg_pct": ((px / prev) - 1.0) * 100.0 if prev > 0 else 0.0, "above_e20": px > e20, "ema20": e20}
+
+    per_stock: dict[str, dict] = {}
+    adv_cnt = 0
+    for s in syms:
+        col = f"{s}.NS"
+        c = _get_series(raw_d, "Close", col)
+        h = _get_series(raw_d, "High", col).reindex(c.index).ffill()
+        l = _get_series(raw_d, "Low", col).reindex(c.index).ffill()
+        chg_pct = 0.0
+        ext_atr = None
+        spec = "N/A"
+        if len(c) >= 25:
+            px = float(c.iloc[-1])
+            prev = float(c.iloc[-2])
+            chg_pct = ((px / prev) - 1.0) * 100.0 if prev > 0 else 0.0
+            if chg_pct > 0:
+                adv_cnt += 1
+            e20 = float(c.ewm(span=20, adjust=False).mean().iloc[-1])
+            tr = pd.concat([(h - l), (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
+            atr14 = float(tr.ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1])
+            ext_atr = round((px - e20) / atr14, 2) if atr14 > 0 else 0.0
+
+            arr_c = c.to_numpy(dtype=float)
+            arr_h = h.to_numpy(dtype=float)
+            bo_ago = None
+            n = len(arr_c)
+            for idx_b in range(n - 1, max(19, n - 61), -1):
+                hi20 = float(np.max(arr_h[idx_b - 20 : idx_b]))
+                if arr_c[idx_b] > hi20:
+                    bo_ago = n - 1 - idx_b
+                    break
+            if bo_ago is None:
+                spec = "Coiling"
+            elif bo_ago <= 3 and (ext_atr is None or ext_atr <= 1.8):
+                spec = "Fresh Ignition"
+            elif ext_atr is not None and ext_atr >= 2.2:
+                spec = "Extended"
+            else:
+                spec = "Power Trend"
+
+        sub_5m = pd.DataFrame()
+        if raw_5m is not None and not raw_5m.empty:
+            if isinstance(raw_5m.columns, pd.MultiIndex):
+                parts = {fld: raw_5m[fld][col] for fld in ("Open", "High", "Low", "Close", "Volume") if fld in raw_5m.columns.get_level_values(0) and col in raw_5m[fld].columns}
+                if parts:
+                    sub_5m = pd.DataFrame(parts)
+            elif len(syms) == 1:
+                sub_5m = raw_5m.copy()
+
+        tm_rvol, abv_vwap, tm_win = _compute_time_matched_rvol_single(sub_5m)
+        cartel_tag = "NORMAL"
+        if tm_rvol is not None:
+            if tm_rvol >= 3.0:
+                cartel_tag = "VOL SHOCKER"
+            elif tm_rvol >= 2.0 and chg_pct > 0 and abv_vwap:
+                cartel_tag = "BULL CARTEL"
+            elif tm_rvol >= 2.0 and chg_pct < 0 and (abv_vwap is False):
+                cartel_tag = "BEAR RAID"
+
+        per_stock[s] = {
+            "TM_RVOL": tm_rvol,
+            "TM_Window": tm_win,
+            "Above_VWAP": abv_vwap,
+            "Cartel_Tag": cartel_tag,
+            "Spectrum": spec,
+            "Ext_ATR": ext_atr,
+            "Day_Pct": round(chg_pct, 2),
+        }
+
+    breadth_pct = round((adv_cnt / len(syms)) * 100.0, 1) if syms else 0.0
+    n_ok = idx_info.get("^NSEI", {}).get("above_e20", False) and idx_info.get("^NSEI", {}).get("chg_pct", 0.0) > 0
+    b_ok = idx_info.get("^NSEBANK", {}).get("above_e20", False) and idx_info.get("^NSEBANK", {}).get("chg_pct", 0.0) > 0
+    n_dn = (not idx_info.get("^NSEI", {}).get("above_e20", True)) and idx_info.get("^NSEI", {}).get("chg_pct", 0.0) < 0
+    b_dn = (not idx_info.get("^NSEBANK", {}).get("above_e20", True)) and idx_info.get("^NSEBANK", {}).get("chg_pct", 0.0) < 0
+    vix_fear = (vix_now is not None and vix_now >= 20.0) or (vix_chg_pct is not None and vix_chg_pct >= 5.0)
+
+    if breadth_pct >= 60.0 and n_ok and b_ok and not vix_fear:
+        regime, reg_cls = "STRONG BULLISH", "pill-g"
+    elif (breadth_pct <= 40.0 and n_dn and b_dn) or ((n_dn or b_dn) and vix_fear):
+        regime, reg_cls = "BEARISH", "pill-r"
+    else:
+        regime, reg_cls = "RANGEBOUND", "pill-a"
+
+    return {
+        "regime": regime,
+        "regime_cls": reg_cls,
+        "breadth_pct": breadth_pct,
+        "vix_fear": vix_fear,
+        "indices": idx_info,
+        "per_stock": per_stock,
+    }
+
+
+def _fetch_single_valuation(sym: str) -> tuple[str, dict]:
+    """Compute honest P/E, PEG, ROE%, Debt/Equity, Graham Fair Value, Target Upside."""
+    try:
+        info = yf.Ticker(f"{sym}.NS").info or {}
+    except Exception:
+        info = {}
+
+    def _f(key: str) -> float | None:
+        v = info.get(key)
+        try:
+            fv = float(v)
+            return fv if math.isfinite(fv) else None
+        except Exception:
+            return None
+
+    ltp = _f("currentPrice") or _f("regularMarketPrice")
+    pe = _f("trailingPE")
+    eps = _f("trailingEps")
+    bv = _f("bookValue")
+    fwd_eps = _f("forwardEps")
+    eg = _f("earningsGrowth")
+    roe = _f("returnOnEquity")
+    dte = _f("debtToEquity")
+    tgt = _f("targetMeanPrice")
+    analysts = _f("numberOfAnalystOpinions")
+
+    growth_pct = None
+    if eps and fwd_eps and eps > 0:
+        g = (fwd_eps / eps - 1.0) * 100.0
+        if 0 < g <= 150.0:
+            growth_pct = round(g, 1)
+    elif eg is not None:
+        g = eg * 100.0
+        if 0 < g <= 150.0:
+            growth_pct = round(g, 1)
+
+    peg = round(pe / growth_pct, 2) if (pe and pe > 0 and growth_pct and growth_pct > 0) else None
+    roe_pct = round(roe * 100.0, 1) if roe is not None else None
+    de_ratio = round(dte / 100.0, 2) if dte is not None else None
+    graham = round(math.sqrt(22.5 * eps * bv), 1) if (eps and bv and eps > 0 and bv > 0) else None
+    upside = round(((tgt - ltp) / ltp) * 100.0, 1) if (tgt and ltp and tgt > 0 and ltp > 0 and analysts) else None
+
+    return sym, {
+        "PE": round(pe, 1) if (pe and pe > 0) else None,
+        "PEG": peg,
+        "ROE_Pct": roe_pct,
+        "DE": de_ratio,
+        "Graham": graham,
+        "Upside_Pct": upside,
+    }
+
+
+def compute_stock_valuation_guard(symbols: list[str] | tuple[str, ...]) -> dict[str, dict]:
+    """Batched fundamental quality check across held FPI 150 stocks (never guesses missing values)."""
+    syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
+    if not syms:
+        return {}
+    out: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for sym, res in ex.map(_fetch_single_valuation, syms):
+            out[sym] = res
+    return out

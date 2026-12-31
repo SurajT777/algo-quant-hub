@@ -560,11 +560,13 @@ def simulate_client_capital(
         tot_charges += chg
         rows.append({
             "Symbol": sym,
+            "Industry": str(h.get("Industry", "")),
             "LTP": round(ltp, 2),
             "Qty": int(qty),
             "Deployed_INR": round(gross, 2),
             "Est_Charges_INR": round(chg, 2),
             "Idle_INR": round(max(0.0, per_slot - gross - chg), 2),
+            "Basis": str(h.get("Reason", "NIFTY INDIA FPI 150 Leading Top-8")),
         })
 
     idle_total = max(0.0, cash_capital_inr - tot_deploy - tot_charges)
@@ -777,5 +779,80 @@ def build_client_audit_html(
   <div class="ft">
     <strong>Brokerage &amp; Statutory Cost Basis:</strong> Normal discount-broker CNC delivery (₹0 brokerage + 0.10% STT Buy/Sell + 0.015% Stamp Buy + NSE/SEBI/18% GST + ₹15.93 CDSL DP per exited SELL). Options strictly 100% defined-risk credit spreads/Iron Condors (₹20/leg discount broker + statutory).<br>
     <strong>Idle Cash Parking (Pro-Forma 6.5% LIQUIDBEES Overlay):</strong> ₹{liquid_info['idle_cash_inr']:,.2f} current idle cash est. ₹{liquid_info['monthly_est_inr']:,.2f}/mo (or ₹{liquid_info['riskoff_monthly_inr']:,.2f}/mo when NIFTY &le; EMA200 RISK-OFF). Verified via GitHub immutable commit history (SurajT777/algo-quant-hub).
+  </div>
+</body></html>"""
+
+
+def build_client_basket_report_html(
+    *,
+    client_name: str,
+    basket_mode: str,
+    as_of: str,
+    sim: dict,
+    nifty_now: float,
+    regime: str,
+    scorecard: dict,
+) -> str:
+    """Generate printable/shareable Client Allocation Basket Proposal (.html/PDF) anytime in month."""
+    e = html.escape
+    cname = client_name.strip() or "Prospective Client"
+    b_rows = "".join(
+        f"<tr><td><strong>{e(r['Symbol'])}</strong><br><span style='color:#64748b;font-size:10px;'>{e(r.get('Industry', ''))}</span></td>"
+        f"<td class='num'>{int(r['Qty'])}</td>"
+        f"<td class='num'>₹{float(r['LTP']):,.2f}</td>"
+        f"<td class='num'><strong>₹{float(r['Deployed_INR']):,.2f}</strong></td>"
+        f"<td class='num'>₹{float(r['Est_Charges_INR']):,.2f}</td>"
+        f"<td class='num'>₹{float(r['Idle_INR']):,.2f}</td>"
+        f"<td>{e(r.get('Basis', 'FPI 150 Top-8'))}</td></tr>"
+        for r in sim.get("rows", [])
+    )
+    opt_block = ""
+    if float(sim.get("opt_capital_inr", 0.0)) > 0:
+        opt_block = (
+            f"<h2>2. Optional Hedged Options Overlay (0% Naked · Defined Risk)</h2>"
+            f"<table><thead><tr><th>Pool ₹</th><th>Underlying &amp; Setup</th><th class='num'>Margin Lots</th><th class='num'>Est. Margin Used</th><th class='num'>Est. Weekly Credit</th><th class='num'>Hard Max Loss Cap</th></tr></thead>"
+            f"<tbody><tr><td>₹{sim['opt_capital_inr']:,.2f}</td><td>{e(sim['opt_symbol'])} · {e(sim['opt_strategy'])}</td>"
+            f"<td class='num'><strong>{sim['opt_lots']} Lots</strong></td><td class='num'>₹{sim['opt_margin_used_inr']:,.2f}</td>"
+            f"<td class='num'>+₹{sim['opt_weekly_credit_inr']:,.2f}</td><td class='num'>-₹{sim['opt_max_loss_inr']:,.2f}</td></tr></tbody></table>"
+        )
+    gen_ts = ist_now().strftime("%Y-%m-%d %H:%M IST")
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Client Investment Basket — {e(cname)} ({e(as_of)})</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #111827; margin: 28px 34px; line-height: 1.45; }}
+  .hd {{ display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; }}
+  h1 {{ margin: 0; font-size: 20px; }}
+  .sub {{ font-size: 12px; color: #475569; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }}
+  .kpi {{ border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }}
+  .kl {{ font-size: 11px; color: #475569; text-transform: uppercase; font-weight: 600; }}
+  .kv {{ font-size: 17px; font-weight: 700; margin-top: 4px; }}
+  h2 {{ font-size: 14px; margin: 16px 0 8px; text-transform: uppercase; color: #0f172a; border-left: 3px solid #0284c7; padding-left: 8px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 12px; }}
+  th, td {{ border-bottom: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #f1f5f9; font-size: 10.5px; text-transform: uppercase; color: #334155; }}
+  .num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .ft {{ font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 10px; margin-top: 18px; }}
+  @media print {{ body {{ margin: 12mm; }} .no-print {{ display: none; }} }}
+</style></head>
+<body>
+  <div class="hd">
+    <div><h1>Algo Quant Terminal — Client Execution Basket ({e(cname)})</h1>
+    <div class="sub">Mode: {e(basket_mode)} · Market Regime: {e(regime)} (NIFTY {nifty_now:,.2f}) · Equal-Weight Top-8</div></div>
+    <div style="text-align:right;" class="sub">Quote Date: <strong>{e(as_of)}</strong><br>Prepared: {e(gen_ts)}</div>
+  </div>
+  <div class="no-print" style="margin-bottom:14px;"><button onclick="window.print()" style="padding:7px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;">🖨️ Save / Print PDF for Client</button></div>
+  <div class="kpis">
+    <div class="kpi"><div class="kl">Cash Basket Budget</div><div class="kv">₹{sim['cash_capital_inr']:,.2f}</div><div class="sub">8 Equal Slots · CNC Delivery</div></div>
+    <div class="kpi"><div class="kl">Projected Deployment</div><div class="kv">₹{sim['deployed_inr']:,.2f} ({sim['deploy_pct']}%)</div><div class="sub">Brokerage/STT/GST: ₹{sim['charges_inr']:,.2f}</div></div>
+    <div class="kpi"><div class="kl">Uninvested / LiquidBees</div><div class="kv">₹{sim['idle_inr']:,.2f}</div><div class="sub">Est. 6.5% Sweep +₹{sim['liquid_yr_inr']:,.2f}/yr</div></div>
+    <div class="kpi"><div class="kl">5Y Audited Strategy Proof</div><div class="kv">{scorecard['audit_5y_cagr']:+.2f}% CAGR</div><div class="sub">Sharpe {scorecard['audit_5y_sharpe']} · MaxDD {scorecard['audit_5y_maxdd']}%</div></div>
+  </div>
+  <h2>1. Exact NSE Cash Delivery Execution Basket (As-Of {e(as_of)})</h2>
+  <table><thead><tr><th>Stock &amp; Sector</th><th class="num">Buy Qty</th><th class="num">Est. LTP</th><th class="num">Deployed ₹</th><th class="num">Est. CNC Fees</th><th class="num">Slot Idle ₹</th><th>Selection Basis</th></tr></thead><tbody>{b_rows}</tbody></table>
+  {opt_block}
+  <div class="ft">
+    <strong>Execution Notes:</strong> Quantities assume whole NSE CNC delivery shares at current market prices including STT (0.10%), Stamp Duty (0.015%), NSE/SEBI/GST statutory charges &amp; ₹0 discount brokerage. Educational quantitative model &amp; analytical simulation — verify client suitability before live order transmission.
   </div>
 </body></html>"""

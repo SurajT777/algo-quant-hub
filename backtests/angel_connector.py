@@ -63,6 +63,9 @@ _AUTH_LOCK = threading.Lock()
 _QUOTE_LOCK = threading.Lock()
 _SCRIP_LOCK = threading.Lock()
 _LAST_QUOTE_TS = 0.0
+_LAST_LOGIN_FAIL_TS = 0.0
+_THROTTLE_STREAK = 0
+_BREAKER_UNTIL = 0.0
 _MEM_SCRIP_CACHE: dict | None = None
 
 
@@ -103,11 +106,25 @@ def _angel_headers(api_key: str, jwt: str = "") -> dict[str, str]:
 
 
 def _session_key() -> str:
-    """Angel One SmartAPI JWT expires at 00:00 IST calendar boundary."""
-    return ist_today().strftime("%Y-%m-%d")
+    """Angel One SmartAPI session boundaries at 01:00 IST & 08:50 IST (avoids 00:00 wipe races)."""
+    now = ist_now()
+    t_hm = (now.hour, now.minute)
+    if t_hm < (1, 0):
+        return f"{(now.date() - timedelta(days=1)).strftime('%Y-%m-%d')}:live"
+    if t_hm < (8, 50):
+        return f"{now.date().strftime('%Y-%m-%d')}:pre"
+    return f"{now.date().strftime('%Y-%m-%d')}:live"
+
+
+def _scrip_day_str() -> str:
+    """OpenAPIScripMaster refreshes around 08:00 IST; reuse prior day between 00:00 and 07:59 IST."""
+    now = ist_now()
+    d = now.date() if now.hour >= 8 else (now.date() - timedelta(days=1))
+    return d.strftime("%Y-%m-%d")
 
 
 def get_angel_jwt(force: bool = False) -> tuple[str | None, str]:
+    global _LAST_LOGIN_FAIL_TS
     sec = get_runtime_secrets()
     api_key = (sec.get("ANGEL_API_KEY") or "").strip()
     cc = (sec.get("ANGEL_CLIENT_CODE") or "").strip()
@@ -121,10 +138,15 @@ def get_angel_jwt(force: bool = False) -> tuple[str | None, str]:
         if not force and JWT_CACHE_PATH.exists():
             try:
                 cached = json.loads(JWT_CACHE_PATH.read_text(encoding="utf-8"))
-                if cached.get("session") == sess_d and cached.get("jwt") and cached.get("client") == cc[-4:]:
+                ts_epoch = float(cached.get("epoch", 0.0) or 0.0)
+                fresh_6h = (time.time() - ts_epoch) < 21600.0 if ts_epoch > 0 else True
+                if cached.get("session") == sess_d and cached.get("jwt") and cached.get("client") == cc[-4:] and fresh_6h:
                     return str(cached["jwt"]), "VERIFIED_CACHE"
             except Exception:
                 pass
+
+        if (time.monotonic() - _LAST_LOGIN_FAIL_TS) < 60.0 and _LAST_LOGIN_FAIL_TS > 0:
+            return None, "Angel login backoff (60s cooldown)"
 
         try:
             payload = {"clientcode": cc, "password": pin, "totp": _totp_6(totp_sec)}
@@ -137,22 +159,29 @@ def get_angel_jwt(force: bool = False) -> tuple[str | None, str]:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8", "ignore"))
             if not data.get("status") or not (data.get("data") or {}).get("jwtToken"):
+                _LAST_LOGIN_FAIL_TS = time.monotonic()
                 return None, f"Angel login rejected: {data.get('message') or data.get('errorcode') or 'unknown'}"
+            _LAST_LOGIN_FAIL_TS = 0.0
             jwt = str(data["data"]["jwtToken"])
             try:
                 JWT_CACHE_PATH.write_text(
-                    json.dumps({"session": sess_d, "jwt": jwt, "client": cc[-4:], "ts": ist_now().strftime("%H:%M:%S IST")}),
+                    json.dumps({"session": sess_d, "jwt": jwt, "client": cc[-4:], "epoch": time.time(), "ts": ist_now().strftime("%H:%M:%S IST")}),
                     encoding="utf-8",
                 )
             except Exception:
                 pass
             return jwt, "VERIFIED_LOGIN"
         except Exception as exc:
+            _LAST_LOGIN_FAIL_TS = time.monotonic()
             return None, f"Angel login error: {type(exc).__name__}"
 
 
-def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries: int = 2) -> dict:
-    global _LAST_QUOTE_TS
+def _angel_secure_post(url: str, body: dict, retries: int = 2) -> dict:
+    global _LAST_QUOTE_TS, _THROTTLE_STREAK, _BREAKER_UNTIL
+    if time.monotonic() < _BREAKER_UNTIL:
+        rem = int(_BREAKER_UNTIL - time.monotonic())
+        return {"ok": False, "reason": f"Angel rate breaker open ({rem}s remaining)"}
+
     sec = get_runtime_secrets()
     api_key = (sec.get("ANGEL_API_KEY") or "").strip()
     jwt, j_msg = get_angel_jwt(force=False)
@@ -168,31 +197,41 @@ def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries:
 
         try:
             req = urllib.request.Request(
-                "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote/",
-                data=json.dumps({"mode": mode, "exchangeTokens": exchange_tokens}).encode("utf-8"),
+                url,
+                data=json.dumps(body).encode("utf-8"),
                 headers=_angel_headers(api_key, jwt),
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=12) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "ignore"))
-            if payload.get("status") and isinstance(payload.get("data"), dict):
-                return {"ok": True, "fetched": payload["data"].get("fetched", []), "unfetched": payload["data"].get("unfetched", [])}
+            if payload.get("status") and "data" in payload:
+                _THROTTLE_STREAK = 0
+                return {"ok": True, "data": payload["data"]}
             err_cd = str(payload.get("errorcode") or "")
             msg_low = str(payload.get("message") or "").lower()
-            is_tok_err = err_cd in ("AG8001", "AB8050", "AB8051", "AG8002") or any(w in msg_low for w in ("invalid token", "expired", "unauth"))
+            is_tok_err = err_cd in ("AG8001", "AB8050", "AB8051", "AG8002", "AG8003") or any(w in msg_low for w in ("invalid token", "expired", "unauth"))
             if is_tok_err and attempt < retries:
                 jwt, _ = get_angel_jwt(force=True)
                 if jwt:
                     continue
-            if attempt < retries and any(w in msg_low for w in ("limit", "exceed", "busy", "timeout")):
-                time.sleep(1.1 * (attempt + 1))
-                continue
-            return {"ok": False, "reason": f"Angel quote error ({err_cd}): {payload.get('message', '')}"}
+            if err_cd in ("AB1004", "AB1021") or any(w in msg_low for w in ("limit", "exceed", "busy", "too many")):
+                _THROTTLE_STREAK += 1
+                if _THROTTLE_STREAK >= 5:
+                    _BREAKER_UNTIL = time.monotonic() + 600.0
+                    return {"ok": False, "reason": f"Angel rate breaker tripped ({err_cd})"}
+                if attempt < retries:
+                    time.sleep(1.1 * (attempt + 1))
+                    continue
+            return {"ok": False, "reason": f"Angel API error ({err_cd}): {payload.get('message', '')}"}
         except urllib.error.HTTPError as he:
             if he.code in (401, 403) and attempt < retries:
                 jwt, _ = get_angel_jwt(force=True)
                 if jwt:
                     continue
+            if he.code == 429:
+                _THROTTLE_STREAK += 1
+                if _THROTTLE_STREAK >= 5:
+                    _BREAKER_UNTIL = time.monotonic() + 600.0
             if he.code in (429, 500, 502, 503, 504) and attempt < retries:
                 time.sleep(1.2 * (attempt + 1))
                 continue
@@ -201,15 +240,29 @@ def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries:
             if attempt < retries:
                 time.sleep(1.1 * (attempt + 1))
                 continue
-            return {"ok": False, "reason": f"Angel Quote {type(exc).__name__}"}
-    return {"ok": False, "reason": "Angel Quote failed"}
+            return {"ok": False, "reason": f"Angel {type(exc).__name__}"}
+    return {"ok": False, "reason": "Angel request failed"}
+
+
+def _angel_quote_post(mode: str, exchange_tokens: dict[str, list[str]], retries: int = 2) -> dict:
+    res = _angel_secure_post(
+        "https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote/",
+        {"mode": mode, "exchangeTokens": exchange_tokens},
+        retries=retries,
+    )
+    if not res.get("ok"):
+        return res
+    d = res.get("data")
+    if isinstance(d, dict):
+        return {"ok": True, "fetched": d.get("fetched", []), "unfetched": d.get("unfetched", [])}
+    return {"ok": False, "reason": "Empty quote payload"}
 
 
 def get_compact_scrip_cache(force: bool = False) -> dict:
-    """Download & filter OpenAPIScripMaster to compact NSE-EQ + near-term Options cache."""
+    """Download & filter OpenAPIScripMaster to compact NSE-EQ + near-term Options cache (08:00 IST refresh)."""
     global _MEM_SCRIP_CACHE
     today_d = ist_today()
-    today_str = today_d.strftime("%Y-%m-%d")
+    today_str = _scrip_day_str()
     max_opt_exp = today_d + timedelta(days=45)
 
     if not force and _MEM_SCRIP_CACHE and _MEM_SCRIP_CACHE.get("date") == today_str:
@@ -398,6 +451,12 @@ def fetch_angel_option_chain_safe(symbol: str, spot: float, dte: int = 5, strike
         kd = c["kind"]
         ltp = float(item.get("ltp") or 0.0)
         oi = float(item.get("opnInterest") or 0.0)
+        vol_sh = float(item.get("tradeVolume") or 0.0)
+        net_chg = float(item.get("netChange") or 0.0)
+        pct_chg = float(item.get("percentChange") or 0.0)
+        opn = float(item.get("open") or ltp)
+        hi = float(item.get("high") or ltp)
+        lo = float(item.get("low") or ltp)
         depth = item.get("depth") or {}
         buys = depth.get("buy") or []
         sells = depth.get("sell") or []
@@ -410,6 +469,12 @@ def fetch_angel_option_chain_safe(symbol: str, spot: float, dte: int = 5, strike
             "bid": bid,
             "ask": ask,
             "oi": oi,
+            "volume": vol_sh,
+            "net_chg": net_chg,
+            "ltp_chg_pct": pct_chg,
+            "high": hi,
+            "low": lo,
+            "open": opn,
             "symbol": c["symbol"],
             "token": tok,
         }
@@ -483,6 +548,47 @@ def fetch_angel_specific_option_legs(symbol: str, expiry: str, leg_specs: list[t
         ask = float(sells[0].get("price", 0.0)) if sells else 0.0
         mid = round((bid + ask) / 2.0, 2) if (bid > 0 and ask > 0) else ltp
         out[(float(c["strike"]), c["kind"])] = {"ltp": ltp if ltp > 0 else mid, "bid": bid, "ask": ask, "oi": float(item.get("opnInterest") or 0.0)}
+    return out
+
+
+def fetch_angel_option_greeks(symbol: str, expiry_iso: str) -> dict[tuple[float, str], dict]:
+    """Fetch official per-strike IV, Delta, Theta, Gamma, Vega via Angel SmartAPI /optionGreek."""
+    if not (is_angel_configured() and expiry_iso):
+        return {}
+    sym_u = symbol.strip().upper()
+    _, name = _OPT_UNDERLYING_MAP.get(sym_u, ("NFO", sym_u))
+    if sym_u == "SENSEX (BSE)":
+        return {}
+    try:
+        exp_fmt = datetime.strptime(str(expiry_iso)[:10], "%Y-%m-%d").strftime("%d%b%Y").upper()
+    except Exception:
+        return {}
+    res = _angel_secure_post(
+        "https://apiconnect.angelone.in/rest/secure/angelbroking/marketData/v1/optionGreek",
+        {"name": name, "expirydate": exp_fmt},
+        retries=1,
+    )
+    if not res.get("ok") or not isinstance(res.get("data"), list):
+        return {}
+    out: dict[tuple[float, str], dict] = {}
+    for row in res["data"]:
+        if not isinstance(row, dict):
+            continue
+        try:
+            k = float(row.get("strikePrice") or 0.0)
+            kd = str(row.get("optionType") or "").upper()
+            if k <= 0 or kd not in ("CE", "PE"):
+                continue
+            out[(k, kd)] = {
+                "iv": float(row.get("impliedVolatility") or 0.0),
+                "delta": float(row.get("delta") or 0.0),
+                "theta": float(row.get("theta") or 0.0),
+                "gamma": float(row.get("gamma") or 0.0),
+                "vega": float(row.get("vega") or 0.0),
+                "trade_vol": float(row.get("tradeVolume") or 0.0),
+            }
+        except Exception:
+            continue
     return out
 
 
