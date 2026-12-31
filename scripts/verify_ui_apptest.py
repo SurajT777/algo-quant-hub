@@ -99,7 +99,7 @@ def run_apptest_walkthrough() -> None:
 
     # Portfolio -> Stocks (Cash) & heavy analytical tabs
     _pick_group(at, "aq_asset_pill", "Stocks (Cash)", "Portfolio -> Stocks")
-    for sub in ("Mid-Month Guard", "Risk, Beta & Events", "Client Basket & Stress Test", "Sectors", "Closed Trades", "Rules & Costing"):
+    for sub in ("Mid-Month Guard", "Risk, Beta & Events", "Client Basket & Stress Test", "Sectors", "Closed Trades", "Tax Harvester & Rules"):
         target = _find_opt(at, "aq_stk_pill", sub)
         _pick_group(at, "aq_stk_pill", target, f"Stocks -> {sub}")
         if sub == "Client Basket & Stress Test":
@@ -116,18 +116,23 @@ def run_apptest_walkthrough() -> None:
         target = _find_opt(at, "aq_opt_sub_pill", sub_pre)
         _pick_group(at, "aq_opt_sub_pill", target, f"Options -> {sub_pre}")
 
-    # Remaining primary tabs
-    for p_pre in ("Positions", "Orders", "Money"):
+    # Remaining primary tabs incl. J.A.R.V.I.S.
+    for p_pre in ("Positions", "Orders", "Money", "🧠 J.A.R.V.I.S."):
         p_val = _find_opt(at, "aq_primary_pill", p_pre)
         _pick_group(at, "aq_primary_pill", p_val, f"Tab {p_pre}")
+        if p_pre.startswith("🧠"):
+            at.chat_input(key="jarvis_chat_in").set_value("Give portfolio summary, STCG tax lots and NIFTY hedge odds").run()
+            _assert_clean(at, "J.A.R.V.I.S. Chat Query")
 
-    # Read-Only Client & SEBI-Neutral modes
+    # Read-Only Client & SEBI-Neutral modes (must NOT expose J.A.R.V.I.S.)
     for label, qp in (("Client View", {"view": "client"}), ("SEBI-Neutral View", {"view": "client", "neutral": "1"})):
         ac = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=90)
         for k, v in qp.items():
             ac.query_params[k] = v
         ac.run()
         _assert_clean(ac, label)
+        cli_nav_opts = [str(o) for o in ac.button_group(key="aq_primary_pill").options]
+        assert all("J.A.R.V.I.S." not in o for o in cli_nav_opts), f"Advisor J.A.R.V.I.S. leaked into {label}: {cli_nav_opts}"
 
 
 def main() -> int:

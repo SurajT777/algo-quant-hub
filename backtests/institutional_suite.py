@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtests.cloud_state import save_repo_file, save_repo_files_batch
+from backtests.angel_connector import is_angel_configured, prepare_angel_cnc_orders
+from backtests.cloud_state import get_runtime_secrets, save_repo_file, save_repo_files_batch
 from backtests.nse_calendar import assess_stock_corporate_events, ist_now, ist_today
 from backtests.paper_tracker import (
     CDSL_DP_CHARGE_INR,
@@ -979,11 +980,17 @@ def save_client_basket_record(
         return {"ok": False, "msg": "Enter a valid Client Name first."}
     cid = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or f"client-{len(load_client_baskets()) + 1}"
     roster = load_client_baskets()
+    updated_existing = next((c for c in roster if c.get("id") == cid), None)
+    cap_f = round(float(cash_capital_inr), 2)
     record = {
         "id": cid,
         "name": cname,
         "mode": mode,
-        "cash_capital_inr": round(float(cash_capital_inr), 2),
+        "cash_capital_inr": cap_f,
+        "net_invested_inr": round(float(updated_existing.get("net_invested_inr", cap_f)) if updated_existing else cap_f, 2),
+        "twrr_locked_factor": float(updated_existing.get("twrr_locked_factor", 1.0)) if updated_existing else 1.0,
+        "last_cf_nav_inr": round(float(updated_existing.get("last_cf_nav_inr", cap_f)) if updated_existing else cap_f, 2),
+        "cashflows": updated_existing.get("cashflows") if (updated_existing and updated_existing.get("cashflows")) else [{"date": as_of, "type": "INIT", "amount_inr": cap_f}],
         "opt_capital_inr": round(float(opt_capital_inr), 2),
         "unallocated_cash_inr": round(float(sim_result.get("idle_inr", 0.0)), 2),
         "charges_inr": round(float(sim_result.get("charges_inr", 0.0)), 2),
@@ -1020,6 +1027,71 @@ def delete_client_basket_record(client_id: str, sync_github: bool = True) -> dic
     return {"ok": True, "count": len(filtered), "sync": sync}
 
 
+def record_client_cashflow(
+    client_id: str,
+    cf_type: str,
+    amount_inr: float,
+    live_nav_before_inr: float,
+    sync_github: bool = True,
+) -> dict:
+    """Record mid-month client DEPOSIT or WITHDRAWAL cleanly and lock prior sub-period for true TWRR."""
+    amt = abs(float(amount_inr))
+    if amt <= 0:
+        return {"ok": False, "msg": "Amount must be > 0."}
+    kind = str(cf_type).upper().strip()
+    if kind not in ("DEPOSIT", "WITHDRAWAL"):
+        return {"ok": False, "msg": "cf_type must be DEPOSIT or WITHDRAWAL."}
+
+    roster = load_client_baskets()
+    target = next((c for c in roster if c.get("id") == client_id), None)
+    if not target:
+        return {"ok": False, "msg": "Client not found in roster."}
+
+    idle_now = float(target.get("unallocated_cash_inr", 0.0))
+    if kind == "WITHDRAWAL" and amt > live_nav_before_inr:
+        return {"ok": False, "msg": f"Withdrawal ₹{amt:,.0f} exceeds live NAV ₹{live_nav_before_inr:,.0f}."}
+
+    prev_factor = float(target.get("twrr_locked_factor", 1.0))
+    prev_base_nav = max(1.0, float(target.get("last_cf_nav_inr", target.get("cash_capital_inr", live_nav_before_inr))))
+    sub_factor = max(0.01, float(live_nav_before_inr) / prev_base_nav)
+    new_locked_factor = round(prev_factor * sub_factor, 8)
+
+    signed_amt = amt if kind == "DEPOSIT" else -amt
+    new_idle = round(idle_now + signed_amt, 2)
+    new_net_inv = round(max(1.0, float(target.get("net_invested_inr", target.get("cash_capital_inr", 0.0))) + signed_amt), 2)
+    new_post_nav = round(max(1.0, float(live_nav_before_inr) + signed_amt), 2)
+
+    cfs = list(target.get("cashflows") or [])
+    today_s = ist_today().strftime("%Y-%m-%d")
+    cfs.append({
+        "date": today_s,
+        "type": kind,
+        "amount_inr": round(amt, 2),
+        "nav_before_inr": round(float(live_nav_before_inr), 2),
+        "sub_ret_pct": round((sub_factor - 1.0) * 100.0, 2),
+    })
+
+    target["twrr_locked_factor"] = new_locked_factor
+    target["last_cf_nav_inr"] = new_post_nav
+    target["net_invested_inr"] = new_net_inv
+    target["unallocated_cash_inr"] = new_idle
+    target["cash_capital_inr"] = new_net_inv
+    target["cashflows"] = cfs
+    target["saved_ist"] = ist_now().strftime("%Y-%m-%d %H:%M IST")
+
+    raw_txt = json.dumps(roster, indent=2)
+    CLIENT_BASKETS_JSON.write_text(raw_txt, encoding="utf-8")
+    sync = save_repo_file("backtests/client_baskets.json", raw_txt, f"Client cashflow {kind} {client_id}: ₹{amt:,.0f}") if sync_github else {"status": "LOCAL"}
+    return {
+        "ok": True,
+        "client": target["name"],
+        "twrr_pct": round((new_locked_factor - 1.0) * 100.0, 2),
+        "net_invested_inr": new_net_inv,
+        "new_idle_inr": new_idle,
+        "sync": sync,
+    }
+
+
 def evaluate_all_clients_and_diffs(
     clients: list[dict],
     price_map: dict[str, float],
@@ -1030,6 +1102,9 @@ def evaluate_all_clients_and_diffs(
     out: list[dict] = []
     for c in clients:
         cash_cap = max(1.0, float(c.get("cash_capital_inr", 200000.0)))
+        net_inv = max(1.0, float(c.get("net_invested_inr", cash_cap)))
+        locked_factor = float(c.get("twrr_locked_factor", 1.0))
+        last_cf_nav = max(1.0, float(c.get("last_cf_nav_inr", net_inv)))
         idle_c = float(c.get("unallocated_cash_inr", 0.0))
         held_list = c.get("holdings", [])
         held_map = {str(h["Symbol"]).upper(): int(h.get("Qty", 0)) for h in held_list}
@@ -1062,7 +1137,9 @@ def evaluate_all_clients_and_diffs(
                     if q_buy > 0:
                         diff_orders.append({"Side": "BUY", "Symbol": s, "Qty": q_buy, "Est_Px": round(px, 2), "Value_INR": round(q_buy * px, 2)})
 
-        ret_pct = ((cur_val / cash_cap) - 1.0) * 100.0
+        ret_pct = ((cur_val / net_inv) - 1.0) * 100.0
+        cur_sub_factor = max(0.01, cur_val / last_cf_nav)
+        twrr_pct = round(((locked_factor * cur_sub_factor) - 1.0) * 100.0, 2)
         diff_txt = " | ".join(f"{d['Side']} {d['Symbol']} x{d['Qty']}" for d in diff_orders) or "Aligned (0 trades)"
         out.append({
             "id": c.get("id", ""),
@@ -1070,10 +1147,13 @@ def evaluate_all_clients_and_diffs(
             "mode": c.get("mode", "Model"),
             "as_of": c.get("as_of", "--"),
             "cash_capital_inr": cash_cap,
+            "net_invested_inr": net_inv,
             "opt_capital_inr": float(c.get("opt_capital_inr", 0.0)),
             "live_nav_inr": round(cur_val, 2),
-            "pnl_inr": round(cur_val - cash_cap, 2),
+            "pnl_inr": round(cur_val - net_inv, 2),
             "ret_pct": round(ret_pct, 2),
+            "twrr_pct": twrr_pct,
+            "cf_count": len(c.get("cashflows") or []),
             "telegram_alerts": bool(c.get("telegram_alerts", True)),
             "aligned": len(diff_orders) == 0,
             "diff_orders": diff_orders,
@@ -1290,4 +1370,200 @@ def compute_calls_and_average_sim(
             "Why": why,
         }
 
-    return {"calls": calls, "avg_sim": avg_sim}
+    return {
+        "Symbol": target_call["Symbol"],
+        "Entry0": entry0,
+        "Base_Qty": base_qty,
+        "Dip_Px": dip_px,
+        "Add_Qty": add_qty,
+        "Tot_Qty": tot_qty,
+        "New_Avg": new_avg,
+        "Old_Wt_Pct": target_call["Wt_Pct"],
+        "New_Wt_Pct": new_wt_pct,
+        "SL": target_call["SL"],
+        "New_Loss_At_SL_INR": new_loss_at_sl,
+        "Breakeven_Bounce_Pct": be_move_pct,
+        "Verdict": verdict,
+        "Severity": v_sev,
+        "Why": why,
+    } if False else {"calls": calls, "avg_sim": avg_sim}
+
+
+def analyze_portfolio_tax_lots(
+    open_df: pd.DataFrame,
+    hist_df: pd.DataFrame,
+    price_map: dict[str, float],
+    as_of_str: str | None = None,
+) -> dict:
+    """India FY STCG (20%) vs LTCG (12.5% above ₹1.25L exempt) Tax-Lot Harvester before March 31."""
+    as_of_d = ist_today()
+    if as_of_str:
+        try:
+            as_of_d = datetime.strptime(str(as_of_str)[:10], "%Y-%m-%d").date()
+        except Exception:
+            pass
+    fy_start = date(as_of_d.year if as_of_d.month >= 4 else as_of_d.year - 1, 4, 1)
+    fy_end = date(fy_start.year + 1, 3, 31)
+    fy_lbl = f"FY {fy_start.year}-{str(fy_end.year)[2:]}"
+    days_to_fy_end = max(0, (fy_end - as_of_d).days)
+
+    real_stcg, real_ltcg = 0.0, 0.0
+    if hist_df is not None and not hist_df.empty:
+        for _, tr in hist_df.iterrows():
+            try:
+                ex_d = datetime.strptime(str(tr["Exit_Date"])[:10], "%Y-%m-%d").date()
+                en_d = datetime.strptime(str(tr["Entry_Date"])[:10], "%Y-%m-%d").date()
+            except Exception:
+                continue
+            if fy_start <= ex_d <= fy_end:
+                pnl = float(tr.get("Realized_PnL_INR") or 0.0)
+                if (ex_d - en_d).days >= 365:
+                    real_ltcg += pnl
+                else:
+                    real_stcg += pnl
+
+    ltcg_exempt_rem = max(0.0, 125000.0 - max(0.0, real_ltcg))
+    lots: list[dict] = []
+    tot_unr_stcg, tot_unr_ltcg, harvest_loss_avail = 0.0, 0.0, 0.0
+
+    if open_df is not None and not open_df.empty:
+        for _, r in open_df.iterrows():
+            if str(r.get("Status", "OPEN")) != "OPEN":
+                continue
+            sym = str(r["Symbol"]).upper()
+            qty = int(r["Qty"])
+            entry_px = float(r["Entry_Price"])
+            ltp = float(price_map.get(sym) or entry_px)
+            en_s = str(r.get("Entry_Date", as_of_d.strftime("%Y-%m-%d")))[:10]
+            try:
+                en_d = datetime.strptime(en_s, "%Y-%m-%d").date()
+            except Exception:
+                en_d = as_of_d
+            held_days = max(0, (as_of_d - en_d).days)
+            is_ltcg = held_days >= 365
+            days_to_ltcg = max(0, 365 - held_days)
+            gross_val = qty * ltp
+            est_exit_c = CNC_PROFILE.compute_leg_cost(gross_val, "sell")["total"] + CDSL_DP_CHARGE_INR if qty > 0 else 0.0
+            cost_basis = qty * entry_px + float(r.get("Entry_Charges_INR") or 0.0)
+            net_pnl = round(gross_val - est_exit_c - cost_basis, 2)
+
+            if is_ltcg:
+                tot_unr_ltcg += net_pnl
+                if net_pnl > 0 and ltcg_exempt_rem > 0:
+                    action, sev = "LTCG 0% EXEMPT STEP-UP", "pill-g"
+                    tax_est = 0.0
+                elif net_pnl < -1500.0 and real_ltcg > 125000.0:
+                    action, sev = "LTCG LOSS HARVEST (12.5%)", "pill-a"
+                    tax_est = round(net_pnl * 0.125, 2)
+                else:
+                    action, sev = "LONG-TERM HOLD", "pill-n"
+                    tax_est = round(max(0.0, net_pnl) * 0.125, 2)
+            else:
+                tot_unr_stcg += net_pnl
+                if days_to_ltcg <= 45 and net_pnl >= 3000.0:
+                    save_inr = round(net_pnl * (0.20 - (0.0 if ltcg_exempt_rem >= net_pnl else 0.125)), 2)
+                    action, sev = f"HOLD {days_to_ltcg}D -> SAVE ₹{save_inr:,.0f} TAX", "pill-g"
+                    tax_est = round(net_pnl * 0.20, 2)
+                elif net_pnl <= -1500.0 and (real_stcg > 0 or days_to_fy_end <= 95):
+                    shield = round(abs(net_pnl) * 0.20, 2)
+                    harvest_loss_avail += abs(net_pnl)
+                    action, sev = f"TAX-LOSS HARVEST (20% = ₹{shield:,.0f})", "pill-a"
+                    tax_est = -shield
+                else:
+                    action, sev = "STCG LOT (20% IF SOLD)", "pill-n"
+                    tax_est = round(max(0.0, net_pnl) * 0.20, 2)
+
+            lots.append({
+                "Symbol": sym,
+                "Entry_Date": en_s,
+                "Qty": qty,
+                "Held_Days": held_days,
+                "Class": "LTCG (12.5%)" if is_ltcg else "STCG (20%)",
+                "Days_To_LTCG": days_to_ltcg,
+                "Unrealized_Net_INR": net_pnl,
+                "Est_Tax_Impact_INR": tax_est,
+                "Tax_Action": action,
+                "Severity": sev,
+            })
+
+    est_real_stcg_tax = round(max(0.0, real_stcg) * 0.20, 2)
+    est_real_ltcg_tax = round(max(0.0, real_ltcg - 125000.0) * 0.125, 2)
+    potential_shield = round(min(max(0.0, real_stcg), harvest_loss_avail) * 0.20, 2)
+
+    return {
+        "fy_label": fy_lbl,
+        "days_to_fy_end": days_to_fy_end,
+        "realized_stcg_inr": round(real_stcg, 2),
+        "realized_ltcg_inr": round(real_ltcg, 2),
+        "ltcg_exempt_rem_inr": round(ltcg_exempt_rem, 2),
+        "unrealized_stcg_inr": round(tot_unr_stcg, 2),
+        "unrealized_ltcg_inr": round(tot_unr_ltcg, 2),
+        "harvest_loss_pool_inr": round(harvest_loss_avail, 2),
+        "potential_stcg_shield_inr": potential_shield,
+        "est_fy_tax_inr": round(est_real_stcg_tax + est_real_ltcg_tax, 2),
+        "lots": lots,
+    }
+
+
+def build_multi_client_split_tickets(
+    evals: list[dict],
+    pin_ok: bool = False,
+    live_confirm: bool = False,
+    angel_mode: str = "MARKET_325",
+) -> dict:
+    """Build multi-client proportional execution tickets with Triple Safety Lock for Angel SmartAPI."""
+    per_client_rows: list[dict] = []
+    agg_basket: dict[tuple[str, str], dict] = {}
+    for ev in evals:
+        cname = ev.get("name", "Client")
+        for ord_d in ev.get("diff_orders", []):
+            side = str(ord_d["Side"]).upper()
+            sym = str(ord_d["Symbol"]).upper()
+            qty = int(ord_d["Qty"])
+            px = float(ord_d["Est_Px"])
+            if qty <= 0:
+                continue
+            per_client_rows.append({
+                "Client": cname,
+                "Side": side,
+                "Symbol": sym,
+                "Qty": qty,
+                "Est_Px": px,
+                "Est_Val_INR": round(qty * px, 2),
+            })
+            k = (side, sym)
+            if k not in agg_basket:
+                agg_basket[k] = {"Side": side, "Symbol": sym, "Est_Qty": qty, "Est_Px": px}
+            else:
+                agg_basket[k]["Est_Qty"] += qty
+
+    if not per_client_rows:
+        return {"ok": True, "mode": "ALIGNED_ZERO_TRADES", "executed_live": False, "reason": "All clients aligned — 0 diff orders needed.", "client_rows": [], "tickets": []}
+
+    combined_list = list(agg_basket.values())
+    sec = get_runtime_secrets()
+    live_armed = (sec.get("ENABLE_LIVE_ORDERS") or "NO").strip().upper() == "YES"
+    angel_on = is_angel_configured()
+
+    if angel_on:
+        broker_res = prepare_angel_cnc_orders(combined_list, mode=angel_mode, pin_ok=pin_ok, live_confirm=live_confirm)
+        return {
+            "ok": True,
+            "mode": broker_res.get("mode", "DRY_RUN_TICKETS"),
+            "executed_live": bool(broker_res.get("executed_live")),
+            "reason": broker_res.get("reason", "Broker split prepared"),
+            "client_rows": per_client_rows,
+            "tickets": broker_res.get("tickets", []),
+            "results": broker_res.get("results", []),
+            "live_armed": live_armed,
+        }
+
+    return {
+        "ok": True,
+        "mode": "DRY_RUN_OFFLINE_SPLIT",
+        "executed_live": False,
+        "reason": "Angel secrets not active in this session — generated exact Dry-Run Client Split Table & CSV.",
+        "client_rows": per_client_rows,
+        "tickets": combined_list,
+        "live_armed": live_armed,
+    }

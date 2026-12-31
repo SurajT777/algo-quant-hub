@@ -42,9 +42,12 @@ from backtests.apex_fusion import (
 )
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
 from backtests.institutional_suite import (
+    analyze_portfolio_tax_lots,
     build_client_audit_html,
     build_client_basket_report_html,
+    build_multi_client_split_tickets,
     build_option_payoff_svg,
+    compute_calls_and_average_sim,
     compute_daily_shock_metrics,
     compute_holdings_correlation_and_events,
     compute_liquid_cash_overlay,
@@ -58,12 +61,13 @@ from backtests.institutional_suite import (
     fetch_stock_news_alerts,
     format_clients_update_telegram,
     get_capital_basket_rules,
-    compute_calls_and_average_sim,
     load_client_baskets,
     load_stress_benchmarks,
+    record_client_cashflow,
     save_client_basket_record,
     simulate_client_capital,
 )
+from backtests.jarvis_brain import ask_jarvis, get_jarvis_capabilities
 from backtests.nse_calendar import assess_option_event_risk, assess_stock_corporate_events, ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
@@ -570,6 +574,18 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   }}
   .aq-sec-card.lead {{ border-color: rgba(48,209,88,0.42); background: {t['green_bg']}; }}
   .aq-sec-card.lag {{ border-color: rgba(255,69,58,0.28); background: {t['red_bg']}; }}
+  [data-testid="stChatMessage"] {{
+    background: {t['surface']} !important; border: 1px solid {t['border']} !important;
+    border-radius: 16px !important; padding: 12px 15px !important; box-shadow: {t['shadow']} !important;
+    color: {t['text']} !important; margin-bottom: 8px !important;
+  }}
+  [data-testid="stChatMessage"] *, [data-testid="stChatMessage"] p, [data-testid="stChatMessage"] li {{
+    color: {t['text']} !important;
+  }}
+  [data-testid="stChatInput"] textarea {{
+    background: {t['surface']} !important; color: {t['text']} !important;
+    border: 1px solid {t['border']} !important; border-radius: 14px !important;
+  }}
 </style>
 """
     render_html(css)
@@ -1261,8 +1277,10 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
     alpha = port_ret - nifty_ret
     regime = "RISK-ON" if nifty_now > nifty_e200 else "RISK-OFF"
 
-    # Primary Nav: Home | Portfolio | Positions | Orders | Money
+    # Primary Nav: Home | Portfolio | Positions | Orders | Money | J.A.R.V.I.S. (Advisor only)
     primary_tabs = ["Home", "Portfolio", f"Positions ({len(holdings)})", f"Orders ({len(ob_df)})", "Money"]
+    if not is_client:
+        primary_tabs.append("🧠 J.A.R.V.I.S.")
     sel_primary = pill_selector("PrimaryNav", primary_tabs, key="aq_primary_pill", default_idx=0)
     p_idx = primary_tabs.index(sel_primary)
 
@@ -1477,7 +1495,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 "Client Basket & Stress Test",
                 f"Sectors ({len(sec_df)})",
                 f"Closed Trades ({len(hist_df)})",
-                "Rules & Costing",
+                "Tax Harvester & Rules",
             ]
             s_lbl = pill_selector("StocksSub", sub_opts, key="aq_stk_pill", default_idx=0)
             if s_lbl.startswith("Positions"):
@@ -1924,18 +1942,29 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 if roster:
                     px_now_map = {s: v[1] for s, v in prices.items() if not math.isnan(v[1]) and v[1] > 0}
                     evals = evaluate_all_clients_and_diffs(roster, px_now_map, basket_picks)
-                    r_trs = "".join(
-                        f'<tr><td><strong>{esc(ev["name"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["as_of"])} · {esc(ev["mode"][:22])}</div></td>'
-                        f'<td class="num">{inr(ev["cash_capital_inr"])}</td>'
-                        f'<td class="num"><strong>{inr(ev["live_nav_inr"])}</strong></td>'
-                        f'<td class="num"><span class="pill {"pill-g" if ev["ret_pct"]>=0 else "pill-r"}">{ev["pnl_inr"]:+,.0f} ({ev["ret_pct"]:+.2f}%)</span></td>'
-                        f'<td><span class="pill {"pill-g" if ev["telegram_alerts"] else "pill-n"}">{"TG ON" if ev["telegram_alerts"] else "OFF"}</span></td>'
-                        f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(ev["diff_summary"])}</td></tr>'
-                        for ev in evals
-                    )
+                    r_trs_list = []
+                    for ev in evals:
+                        ret_cls = "pill-g" if ev["ret_pct"] >= 0 else "pill-r"
+                        twrr_v = float(ev.get("twrr_pct", ev["ret_pct"]))
+                        twrr_cls = "pill-g" if twrr_v >= 0 else "pill-r"
+                        tg_cls = "pill-g" if ev["telegram_alerts"] else "pill-n"
+                        tg_txt_badge = "TG ON" if ev["telegram_alerts"] else "OFF"
+                        cf_n = int(ev.get("cf_count", 0))
+                        cf_tag = f" · {cf_n} CF" if cf_n > 0 else ""
+                        net_inv_v = float(ev.get("net_invested_inr", ev["cash_capital_inr"]))
+                        r_trs_list.append(
+                            f'<tr><td><strong>{esc(ev["name"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["as_of"])} · {esc(ev["mode"][:20])}{cf_tag}</div></td>'
+                            f'<td class="num">{inr(net_inv_v)}</td>'
+                            f'<td class="num"><strong>{inr(ev["live_nav_inr"])}</strong></td>'
+                            f'<td class="num"><span class="pill {ret_cls}">{ev["pnl_inr"]:+,.0f} ({ev["ret_pct"]:+.2f}%)</span></td>'
+                            f'<td class="num"><span class="pill {twrr_cls}">{twrr_v:+.2f}%</span></td>'
+                            f'<td><span class="pill {tg_cls}">{tg_txt_badge}</span></td>'
+                            f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(ev["diff_summary"])}</td></tr>'
+                        )
+                    r_trs = "".join(r_trs_list)
                     render_html(
-                        f'<div class="aq-tbl-wrap" style="margin:12px 0 8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>👥 Multi-Client Saved Roster &amp; Live Rebalance Diffs ({len(roster)} Clients)</span><span class="pill pill-g">AUTO TELEGRAM ENABLED</span></div>'
-                        f'<table class="aq-tbl"><thead><tr><th>Client</th><th class="num">Budget ₹</th><th class="num">Live NAV ₹</th><th class="num">MTM Return</th><th>Alerts</th><th class="aq-wrap">Diff Orders vs Target Top-8</th></tr></thead>'
+                        f'<div class="aq-tbl-wrap" style="margin:12px 0 8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>👥 Multi-Client Saved Roster, True TWRR &amp; Rebalance Diffs ({len(roster)} Clients)</span><span class="pill pill-g">DEPOSIT-PROOF TWRR</span></div>'
+                        f'<table class="aq-tbl"><thead><tr><th>Client</th><th class="num">Net Invested ₹</th><th class="num">Live NAV ₹</th><th class="num">Simple PnL</th><th class="num">True TWRR</th><th>Alerts</th><th class="aq-wrap">Diff Orders vs Target Top-8</th></tr></thead>'
                         f'<tbody>{r_trs}</tbody></table></div>'
                     )
                     all_rows_export = []
@@ -1965,6 +1994,73 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                             else:
                                 st.info("No clients have Telegram alerts enabled.")
                     if not is_client:
+                        with st.expander("💸 Record Client Deposit / Withdrawal (True TWRR Ledger)", expanded=False):
+                            cf_map = {f"{ev['name']} (NAV ₹{ev['live_nav_inr']:,.0f})": ev for ev in evals}
+                            cf_sel_lbl = st.selectbox("Select Client", list(cf_map.keys()), key="sel_cf_cli")
+                            cf_c1, cf_c2, cf_c3 = st.columns([1.2, 1.0, 1.0], gap="small")
+                            with cf_c1:
+                                cf_kind = st.selectbox("Cashflow Type", ["DEPOSIT (+ Add Capital)", "WITHDRAWAL (- Withdraw Capital)"], key="sel_cf_kind")
+                            with cf_c2:
+                                cf_amt = st.number_input("Amount ₹", min_value=1000.0, step=10000.0, value=50000.0, key="num_cf_amt")
+                            with cf_c3:
+                                st.write("")
+                                if st.button("🔒 Lock Sub-Period & Record", key="btn_cf_lock", use_container_width=True):
+                                    ev_t = cf_map[cf_sel_lbl]
+                                    cf_res = record_client_cashflow(
+                                        ev_t["id"],
+                                        "DEPOSIT" if cf_kind.startswith("DEPOSIT") else "WITHDRAWAL",
+                                        float(cf_amt),
+                                        float(ev_t["live_nav_inr"]),
+                                        sync_github=True,
+                                    )
+                                    if cf_res.get("ok"):
+                                        st.success(f"{cf_res['client']}: Net Inv ₹{cf_res['net_invested_inr']:,.0f} | True TWRR {cf_res['twrr_pct']:+.2f}% | Idle Cash ₹{cf_res['new_idle_inr']:,.0f}")
+                                        st.rerun()
+                                    else:
+                                        st.error(cf_res.get("msg", "Failed to record cashflow"))
+
+                        with st.expander("⚡ Safety-Locked Multi-Client Broker Split Execution", expanded=False):
+                            split_preview = build_multi_client_split_tickets(evals, pin_ok=False, live_confirm=False, angel_mode="MARKET_325")
+                            split_rows = split_preview.get("client_rows") or []
+                            if not split_rows:
+                                st.info("Sab saved clients already Target Top-8 ke saath aligned hain — 0 split orders pending.")
+                            else:
+                                sp_trs = "".join(
+                                    f'<tr><td><strong>{esc(r["Client"])}</strong></td><td><span class="pill {"pill-g" if r["Side"]=="BUY" else "pill-r"}">{esc(r["Side"])}</span></td>'
+                                    f'<td><strong>{esc(r["Symbol"])}</strong></td><td class="num">{int(r["Qty"])}</td>'
+                                    f'<td class="num">{inr(r["Est_Px"])}</td><td class="num"><strong>{inr(r["Est_Val_INR"])}</strong></td></tr>'
+                                    for r in split_rows
+                                )
+                                render_html(
+                                    f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><div class="aq-card-hd" style="padding:6px 4px;"><span>Combined Client Split Preview ({len(split_rows)} Child Tickets)</span><span class="pill pill-a">{esc(split_preview["mode"])}</span></div>'
+                                    f'<table class="aq-tbl"><thead><tr><th>Client</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Est Px ₹</th><th class="num">Value ₹</th></tr></thead><tbody>{sp_trs}</tbody></table></div>'
+                                )
+                                sp1, sp2, sp3 = st.columns([1.2, 1.0, 1.2], gap="small")
+                                with sp1:
+                                    sp_win = st.selectbox("Execution Window", ["3:25–3:29 PM IST Live Market", "3:31–3:40 PM IST Closing CAS", "Post-Close Queue"], key="sel_sp_win")
+                                with sp2:
+                                    sp_pin = st.text_input("Safety Lock PIN", type="password", placeholder="PIN (5180)", key="inp_sp_pin")
+                                with sp3:
+                                    sp_live = st.checkbox("Confirm Real Angel CNC Orders", value=False, key="chk_sp_live")
+                                sp_mode_code = "CAS_LIMIT_336" if "3:31" in sp_win else ("POSTCLOSE_350" if "Post-Close" in sp_win else "MARKET_325")
+                                expected_pin_sp = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
+                                sp_b1, sp_b2 = st.columns(2, gap="small")
+                                with sp_b1:
+                                    split_csv = pd.DataFrame(split_rows).to_csv(index=False)
+                                    st.download_button("📄 Download Client Split CSV", data=split_csv.encode("utf-8"), file_name=f"Multi_Client_Split_{as_of}.csv", mime="text/csv", use_container_width=True, key="btn_dl_split_csv")
+                                with sp_b2:
+                                    if st.button("⚡ Execute Safety-Locked Split", key="btn_exec_split", use_container_width=True):
+                                        if sp_pin.strip() != expected_pin_sp:
+                                            st.error("Wrong Safety Lock PIN! Multi-client split blocked.")
+                                        else:
+                                            exec_sp = build_multi_client_split_tickets(evals, pin_ok=True, live_confirm=bool(sp_live), angel_mode=sp_mode_code)
+                                            if exec_sp.get("executed_live"):
+                                                st.success(f"LIVE SPLIT SENT ({exec_sp['mode']}): {exec_sp['reason']}")
+                                                if is_telegram_configured():
+                                                    send_telegram_alert(f"⚡ Multi-Client Split Executed ({exec_sp['mode']}): {len(split_rows)} child orders.")
+                                            else:
+                                                st.info(f"DRY-RUN LOCKED ({exec_sp['mode']}): {exec_sp['reason']}")
+
                         with st.expander("🗑️ Remove Client from Roster", expanded=False):
                             del_opts = {f"{c['name']} ({c['id']})": c["id"] for c in roster}
                             sel_del = st.selectbox("Select Client to Remove", list(del_opts.keys()), key="sel_del_cli")
@@ -2026,7 +2122,43 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     ]
                     render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Symbol</th><th>Industry</th><th>Entry</th><th>Exit</th><th class="num">Qty</th><th class="num">Entry ₹</th><th class="num">Exit ₹</th><th class="num">Charges</th><th class="num">Realized PnL</th><th>Exit Reason</th></tr></thead><tbody>{"".join(htrs)}</tbody></table></div>')
             else:
+                px_tax_map = {s: v[1] for s, v in prices.items() if not math.isnan(v[1]) and v[1] > 0}
+                tx = analyze_portfolio_tax_lots(ledger_df, hist_df, px_tax_map, as_of_str=as_of)
+                st_cls = "pos" if tx["realized_stcg_inr"] >= 0 else "neg"
+                unr_st_cls = "pos" if tx["unrealized_stcg_inr"] >= 0 else "neg"
+                tx_lots = tx.get("lots") or []
+                lot_rows = []
+                for lt in tx_lots:
+                    net_cls = "pos" if lt["Unrealized_Net_INR"] >= 0 else "neg"
+                    cls_pill = "pill-g" if lt["Class"].startswith("LTCG") else "pill-n"
+                    lot_rows.append(
+                        f'<tr><td><strong>{esc(lt["Symbol"])}</strong></td><td>{esc(lt["Entry_Date"])}</td>'
+                        f'<td class="num">{int(lt["Qty"])}</td><td class="num">{int(lt["Held_Days"])}d</td>'
+                        f'<td><span class="pill {cls_pill}">{esc(lt["Class"])}</span></td>'
+                        f'<td class="num">{int(lt["Days_To_LTCG"])}d</td>'
+                        f'<td class="num"><span class="{net_cls}">{lt["Unrealized_Net_INR"]:+,.2f}</span></td>'
+                        f'<td class="num">{lt["Est_Tax_Impact_INR"]:+,.2f}</td>'
+                        f'<td><span class="pill {lt["Severity"]}">{esc(lt["Tax_Action"])}</span></td></tr>'
+                    )
+                lot_tbl_body = "".join(lot_rows) or '<tr><td colspan="9" style="color:var(--aq-muted);text-align:center;">No open lots to harvest.</td></tr>'
                 render_html(
+                    f'<div class="aq-kpi-grid" style="margin-top:8px;">'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">{esc(tx["fy_label"])} Realized Gains ({tx["days_to_fy_end"]}d to Mar 31)</div>'
+                    f'<div class="aq-kpi-val {st_cls}">₹{tx["realized_stcg_inr"]:+,.0f}</div>'
+                    f'<div class="aq-kpi-sub">STCG (20%) · Realized LTCG ₹{tx["realized_ltcg_inr"]:,.0f}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">LTCG ₹1.25L 0% Exempt Left</div>'
+                    f'<div class="aq-kpi-val pos">{inr(tx["ltcg_exempt_rem_inr"])}</div>'
+                    f'<div class="aq-kpi-sub">12.5% applies only above ₹1.25L/FY</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Unrealized MTM STCG Lots</div>'
+                    f'<div class="aq-kpi-val {unr_st_cls}">₹{tx["unrealized_stcg_inr"]:+,.0f}</div>'
+                    f'<div class="aq-kpi-sub">LTCG Unrealized ₹{tx["unrealized_ltcg_inr"]:+,.0f}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">20% STCL Harvest Shield</div>'
+                    f'<div class="aq-kpi-val pos">{inr(tx["potential_stcg_shield_inr"])}</div>'
+                    f'<div class="aq-kpi-sub">Loss Pool ₹{tx["harvest_loss_pool_inr"]:,.0f} · Est Tax {inr(tx["est_fy_tax_inr"])}</div></div>'
+                    f'</div>'
+                    f'<div class="aq-tbl-wrap" style="margin:6px 0 14px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🧾 India FY Tax-Lot Harvester (20% STCG vs 12.5% LTCG)</span><span class="pill pill-g">BEFORE MARCH 31</span></div>'
+                    f'<table class="aq-tbl"><thead><tr><th>Symbol</th><th>Entry</th><th class="num">Qty</th><th class="num">Held</th><th>Tax Class</th><th class="num">To LTCG</th><th class="num">Net MTM ₹</th><th class="num">Tax Impact ₹</th><th>Harvester Action</th></tr></thead>'
+                    f'<tbody>{lot_tbl_body}</tbody></table></div>'
                     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:8px;">'
                     '<div class="aq-card"><div class="aq-card-hd"><span>1. Cash Stock Selection Basis</span><span class="pill pill-g">ENTRY</span></div>'
                     '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
@@ -2119,6 +2251,89 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 st.info(f"Pool Save Status: {res_sync['status']}")
             else:
                 st.caption(f"Persistence Mode: {sync_badge}")
+
+    # ==================== TAB 5: J.A.R.V.I.S. INSTITUTIONAL QUANT BRAIN ====================
+    elif not is_client and p_idx == 5:
+        caps = get_jarvis_capabilities()
+        sess_key = st.session_state.get("jarvis_api_key", "")
+        has_any_llm = bool(caps["llm_ready"] or str(sess_key).strip())
+        brain_badge = "LIVE LLM + 6 QUANT TOOLS" if has_any_llm else "LOCAL QUANT TOOL BRAIN (ZERO-KEY)"
+        brain_pill = "pill-g" if has_any_llm else "pill-a"
+        render_html(
+            f'<div class="aq-card" style="margin-bottom:12px;">'
+            f'<div class="aq-card-hd"><span>🧠 J.A.R.V.I.S. — Institutional Quant Copilot ({caps["tool_count"]} Live Tools Wired)</span><span class="pill {brain_pill}">{brain_badge}</span></div>'
+            f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
+            f'Generic chatbot nahi: har sawaal par real-time <strong>Portfolio Ledger</strong>, <strong>Stock ATR/SMC V25/TM-RVOL/Valuation</strong>, '
+            f'<strong>India Tax-Lot Harvester</strong>, <strong>Options 10,000-Session Time Machine</strong>, <strong>Client True TWRR</strong> aur <strong>Market Compass &amp; Wire</strong> tools call karke verified figures deta hai.'
+            f'</div></div>'
+        )
+
+        with st.expander("🔑 Optional Live LLM Brain (Gemini / Groq / OpenAI Key — Session Only)", expanded=not has_any_llm):
+            jc1, jc2 = st.columns([1.0, 2.2], gap="small")
+            with jc1:
+                prov_hint = st.selectbox("LLM Provider", ["AUTO", "GEMINI", "GROQ", "OPENAI"], key="jarvis_provider")
+            with jc2:
+                st.text_input(
+                    "Paste API Key (Stored only in memory for this session; never written to Git)",
+                    type="password",
+                    placeholder="AIza... (Gemini) ya gsk_... (Groq) ya sk-... (OpenAI) — Optional",
+                    key="jarvis_api_key",
+                )
+            st.caption(
+                f"Configured Secrets -> Gemini: {'YES ✅' if caps['gemini'] else 'NO'} · "
+                f"Groq: {'YES ✅' if caps['groq'] else 'NO'} · "
+                f"OpenAI: {'YES ✅' if caps['openai'] else 'NO'} · "
+                "Zero-Key mode bhi 100% live deterministic quant answers deta hai."
+            )
+
+        if "jarvis_msgs" not in st.session_state:
+            st.session_state["jarvis_msgs"] = []
+
+        q_prompts = [
+            ("📊 Portfolio & Alpha Brief", "Give full live portfolio summary, alpha vs NIFTY, and next rebalance session countdown."),
+            ("🧾 Tax Harvester (Mar 31)", "Audit STCG 20% vs LTCG 12.5% tax lots before March 31 and show tax-loss shield."),
+            ("🛡️ NIFTY Hedge + Time Machine", "Check NIFTY hedged option spread + 10,000-session Time Machine odds today."),
+            ("👥 Client TWRR & Diffs", "Show all saved client baskets, true deposit-adjusted TWRR, and diff orders."),
+            ("🧭 Market Compass & Wire", "Show live Market Compass regime, FPI breadth, and top breaking news."),
+            ("🗑️ Clear Chat", "__CLEAR__"),
+        ]
+        q_cols = st.columns(3, gap="small")
+        pending_q = ""
+        for idx_q, (btn_lbl, q_txt) in enumerate(q_prompts):
+            with q_cols[idx_q % 3]:
+                if st.button(btn_lbl, key=f"btn_jarvis_q_{idx_q}", use_container_width=True):
+                    if q_txt == "__CLEAR__":
+                        st.session_state["jarvis_msgs"] = []
+                        st.rerun()
+                    else:
+                        pending_q = q_txt
+
+        for msg in st.session_state["jarvis_msgs"]:
+            role = msg.get("role", "assistant")
+            with st.chat_message(role):
+                st.markdown(msg.get("content", ""))
+                if role == "assistant" and msg.get("engine"):
+                    tools_str = ", ".join(msg.get("tools_used") or []) or "none"
+                    st.caption(f"Engine: {msg['engine']} · Verified Tools: {tools_str}")
+
+        typed_q = st.chat_input("J.A.R.V.I.S. se poochein (e.g. 'COFORGE SL & SMC batao', 'STCG tax shield kya hai', 'NIFTY hedge odds')", key="jarvis_chat_in")
+        final_q = (typed_q or pending_q or "").strip()
+        if final_q:
+            st.session_state["jarvis_msgs"].append({"role": "user", "content": final_q})
+            with st.spinner("J.A.R.V.I.S. running live quant tools..."):
+                j_res = ask_jarvis(
+                    final_q,
+                    history=st.session_state["jarvis_msgs"][:-1],
+                    session_api_key=str(st.session_state.get("jarvis_api_key", "")),
+                    provider_hint=str(st.session_state.get("jarvis_provider", "AUTO")),
+                )
+            st.session_state["jarvis_msgs"].append({
+                "role": "assistant",
+                "content": j_res["answer"],
+                "tools_used": j_res.get("tools_used", []),
+                "engine": j_res.get("engine", "Local Quant"),
+            })
+            st.rerun()
 
 
 def render_news_events_sidebar(open_syms: tuple[str, ...]) -> None:
