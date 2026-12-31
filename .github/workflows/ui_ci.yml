@@ -1,0 +1,33 @@
+name: Streamlit UI & Python 3.11 CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "streamlit_app.py"
+      - "backtests/*.py"
+      - "scripts/verify_ui_apptest.py"
+      - "requirements.txt"
+      - ".github/workflows/ui_ci.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  ui-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (matches Streamlit Cloud)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Python 3.11 AST + Streamlit AppTest UI Walkthrough
+        run: python scripts/verify_ui_apptest.py
