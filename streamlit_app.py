@@ -392,35 +392,31 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     font-weight: 600 !important;
   }}
-  div[data-testid="stColumn"]:has(.aq-hdr-right-marker) [data-testid="stButtonGroup"] > div {{
+  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stButtonGroup"] > div {{
     justify-content: flex-end !important;
   }}
-  div[data-testid="stColumn"]:has(.aq-hdr-chk-marker) [data-testid="stCheckbox"] {{
-    display: flex !important;
-    justify-content: flex-end !important;
-  }}
-  .aq-hdr-right-marker, .aq-hdr-chk-marker {{ display: none; }}
   .aq-news-tape {{
     display: flex; align-items: center; gap: 10px; overflow: hidden;
     background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px;
-    padding: 6px 12px; margin: -2px 0 11px; box-shadow: {t['shadow']}; backdrop-filter: blur(18px);
+    padding: 7px 14px; margin: -2px 0 11px; box-shadow: {t['shadow']}; backdrop-filter: blur(18px);
   }}
   .aq-tape-badge {{
-    flex-shrink: 0; font-size: 10px; font-weight: 800; letter-spacing: 0.05em;
-    padding: 3px 9px; border-radius: 999px; background: {t['accent']}; color: #fff;
+    flex-shrink: 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em;
+    padding: 4px 10px; border-radius: 999px; background: {t['accent']}; color: #fff;
   }}
   .aq-tape-viewport {{
     overflow: hidden; flex: 1 1 auto; min-width: 0;
   }}
   .aq-tape-track {{
-    display: flex; width: max-content; gap: 28px; animation: aqTapeMove 60s linear infinite;
+    display: flex; width: max-content; gap: 36px; animation: aqTapeMove 145s linear infinite;
   }}
   .aq-news-tape:hover .aq-tape-track {{ animation-play-state: paused; }}
   .aq-tape-item {{
-    white-space: nowrap; font-size: 11.5px; color: {t['text']} !important; text-decoration: none !important;
-    display: inline-flex; align-items: center; gap: 6px;
+    white-space: nowrap; font-size: 12.5px; font-weight: 500; line-height: 1.4;
+    color: {t['text']} !important; text-decoration: none !important;
+    display: inline-flex; align-items: center; gap: 7px;
   }}
-  .aq-tape-src {{ color: {t['muted']}; font-weight: 600; font-size: 10.5px; }}
+  .aq-tape-src {{ color: {t['muted']}; font-weight: 600; font-size: 11px; }}
   @keyframes aqTapeMove {{ 0% {{ transform: translateX(0); }} 100% {{ transform: translateX(-50%); }} }}
   [data-testid="stNumberInput"] button {{
     background: {t['surface2']} !important;
@@ -2225,7 +2221,7 @@ def main() -> None:
         open_sb_syms = ()
     render_news_events_sidebar(open_sb_syms)
 
-    c_brand, c_th, c_auto, c_rf, _ = st.columns([2.2, 4.9, 0.68, 0.88, 1.15], gap="small")
+    c_brand, _, c_th, c_auto, c_rf, _ = st.columns([2.1, 2.35, 2.85, 0.62, 0.78, 1.0], gap="small")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         if is_neutral:
@@ -2238,10 +2234,8 @@ def main() -> None:
             f'</div>'
         )
     with c_th:
-        st.markdown('<span class="aq-hdr-right-marker"></span>', unsafe_allow_html=True)
         theme_choice = pill_selector("Theme", list(THEMES.keys()), key="aq_theme_pill", default_idx=0)
     with c_auto:
-        st.markdown('<span class="aq-hdr-chk-marker"></span>', unsafe_allow_html=True)
         auto_live = st.checkbox("Live 60s", value=True)
     with c_rf:
         if st.button("🔄 Refresh", use_container_width=True):

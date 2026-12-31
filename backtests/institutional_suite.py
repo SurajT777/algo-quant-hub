@@ -69,10 +69,19 @@ _RED_NEWS_KW = (
     "form 483", "warning", "ban", "banned", "default", "recall", "fire",
 )
 _RED_NEWS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _RED_NEWS_KW) + r")\b")
-_GREEN_NEWS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in (
+_WIRE_POS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in (
     "order", "orders", "contract", "win", "wins", "award", "approval", "approved",
-    "cleared", "rally", "surge", "jump", "upgrade", "beat", "dividend", "bonus",
-    "split", "buyback", "rebound", "record high", "new high", "f&o segment",
+    "cleared", "rally", "rallies", "surge", "surges", "jump", "jumps", "gain", "gains",
+    "rise", "rises", "higher", "upgrade", "beat", "beats", "profit", "profits",
+    "dividend", "bonus", "split", "buyback", "rebound", "record high", "new high",
+    "f&o segment", "bullish", "boost", "strong", "outperform", "upside",
+)) + r")\b")
+_GREEN_NEWS_RE = _WIRE_POS_RE
+_WIRE_NEG_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _RED_NEWS_KW + (
+    "fall", "falls", "drop", "drops", "slip", "slips", "decline", "declines",
+    "loss", "losses", "red", "tariff", "tariffs", "selloff", "weak", "weakness",
+    "lower", "bearish", "fear", "fears", "cut", "cuts", "pulls back", "pull back",
+    "drag", "drags", "worst", "deficit", "slowdown", "volatility", "sell-off",
 )) + r")\b")
 
 
@@ -196,14 +205,16 @@ def _fetch_wire_url(url: str) -> list[dict]:
             if any(sk in low for sk in _WIRE_SKIP):
                 continue
             link = (it.findtext("link") or "").strip()
-            tag = "WIRE"
-            sev = "pill-n"
-            if _RED_NEWS_RE.search(low):
-                tag = "RISK"
-                sev = "pill-r"
-            elif _GREEN_NEWS_RE.search(low):
-                tag = "BULL"
-                sev = "pill-g"
+            pos_hit = bool(_WIRE_POS_RE.search(low))
+            neg_hit = bool(_WIRE_NEG_RE.search(low))
+            if pos_hit and neg_hit:
+                tag, sev = "◆ MIXED", "pill-a"
+            elif neg_hit:
+                tag, sev = "▼ BAD", "pill-r"
+            elif pos_hit:
+                tag, sev = "▲ GOOD", "pill-g"
+            else:
+                tag, sev = "● MID", "pill-n"
             rows.append({"Title": head, "Source": src[:22], "Link": link, "Tag": tag, "Severity": sev})
             if len(rows) >= 10:
                 break
@@ -213,7 +224,7 @@ def _fetch_wire_url(url: str) -> list[dict]:
 
 
 def fetch_market_wire_news(limit: int = 16) -> list[dict]:
-    """Fetch Indian business wire headlines (CNBC, TradingView, Investing, Moneycontrol, ET) concurrently."""
+    """Fetch Indian business wire headlines from any verified source with Good/Bad/Mid sentiment."""
     seen: set[str] = set()
     merged: list[dict] = []
     with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as ex:
@@ -223,7 +234,8 @@ def fetch_market_wire_news(limit: int = 16) -> list[dict]:
                 if key not in seen:
                     seen.add(key)
                     merged.append(r)
-    merged.sort(key=lambda x: 0 if x["Tag"] == "RISK" else (1 if x["Tag"] == "BULL" else 2))
+    order = {"▼ BAD": 0, "▲ GOOD": 1, "◆ MIXED": 2, "● MID": 3}
+    merged.sort(key=lambda x: order.get(x["Tag"], 4))
     return merged[:limit]
 
 
