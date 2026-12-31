@@ -165,9 +165,10 @@ def fetch_stock_news_alerts(symbols: tuple[str, ...] | list[str], max_per_sym: i
 
 
 _WIRE_FEEDS = (
-    "https://news.google.com/rss/search?q=(CNBC+OR+TradingView+OR+Investing+OR+Moneycontrol+OR+Economic+Times+OR+Zee+Business)+NSE+NIFTY+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
-    "https://news.google.com/rss/search?q=NSE+BSE+Nifty+Sensex+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
     "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en",
+    "https://news.google.com/rss/search?q=(CNBC+OR+TradingView+OR+Investing+OR+Moneycontrol+OR+Economic+Times+OR+Mint+OR+Bloomberg+OR+Reuters)+NSE+NIFTY+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
+    "https://news.google.com/rss/search?q=NSE+OR+BSE+results+OR+dividend+OR+RBI+OR+SEBI+OR+Fed+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
+    "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
 )
 _WIRE_SKIP = (
     "share market live updates",
@@ -215,7 +216,7 @@ def fetch_market_wire_news(limit: int = 16) -> list[dict]:
     """Fetch Indian business wire headlines (CNBC, TradingView, Investing, Moneycontrol, ET) concurrently."""
     seen: set[str] = set()
     merged: list[dict] = []
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as ex:
         for chunk in ex.map(_fetch_wire_url, _WIRE_FEEDS):
             for r in chunk:
                 key = r["Title"][:48].lower()
@@ -1094,3 +1095,187 @@ def format_clients_update_telegram(
         else:
             lines.append(f"• {ev['name']} (NAV ₹{ev['live_nav_inr']:,.0f}, {ev['ret_pct']:+.2f}%): {ev['diff_summary']}")
     return "\n".join(lines)[:3800] if len(lines) > 1 else ""
+
+
+def get_capital_basket_rules(cash_capital_inr: float, selected_count: int) -> dict:
+    """Institutional NSE CNC stock-count, slot-size & DP-fee rules from ₹1 Lakh to ₹1 Crore+."""
+    cap = max(100000.0, float(cash_capital_inr))
+    cnt = max(1, int(selected_count))
+    if cap < 150000.0:
+        tier, rec, min_n, max_n, min_slot, max_wt, max_sec = "₹1L – ₹1.5L (Micro Concentrated)", 5, 4, 6, 16500.0, 25.0, 40.0
+    elif cap < 350000.0:
+        tier, rec, min_n, max_n, min_slot, max_wt, max_sec = "₹1.5L – ₹3.5L (Core Model Tier)", 8, 6, 9, 22000.0, 18.0, 35.0
+    elif cap < 1500000.0:
+        tier, rec, min_n, max_n, min_slot, max_wt, max_sec = "₹3.5L – ₹15L (Growth Basket)", 8, 7, 10, 40000.0, 15.0, 30.0
+    elif cap < 3500000.0:
+        tier, rec, min_n, max_n, min_slot, max_wt, max_sec = "₹15L – ₹35L (HNI Diversified)", 10, 8, 12, 125000.0, 12.0, 25.0
+    else:
+        tier, rec, min_n, max_n, min_slot, max_wt, max_sec = "₹35L – ₹1Cr+ (Institutional Caps)", 12, 10, 15, 300000.0, 10.0, 25.0
+
+    per_slot = cap / cnt
+    dp_drag_pct = round(((15.93 + 18.0) / max(1.0, per_slot)) * 100.0, 2)
+    if cnt > max_n:
+        status, sev = f"OVER-FRAGMENTED ({cnt} > max {max_n})", "pill-r"
+        advice = f"₹{cap:,.0f} par {cnt} stocks se per-slot ₹{per_slot:,.0f} chhota ho raha hai (exit cost drag ~{dp_drag_pct}%). Ideal: {rec} stocks (max {max_n})."
+    elif cnt < min_n:
+        status, sev = f"CONCENTRATED ({cnt} < min {min_n})", "pill-a"
+        advice = f"Sirf {cnt} stocks par single-stock crash risk high hai. Ideal: {rec} stocks (min {min_n})."
+    elif per_slot < min_slot:
+        status, sev = "SMALL SLOT WARNING", "pill-a"
+        advice = f"Slot ₹{per_slot:,.0f} minimum ₹{min_slot:,.0f} se thoda kam hai; expensive stocks mein 0-1 qty issue aa sakta hai."
+    else:
+        status, sev = f"OPTIMAL FIT ({cnt} STOCKS)", "pill-g"
+        advice = f"Recommended {min_n}–{max_n} stocks | Max {max_wt:.0f}% per stock & {max_sec:.0f}% per sector | Min ₹{min_slot:,.0f}/slot (DP drag ~{dp_drag_pct}%)."
+
+    return {
+        "tier": tier,
+        "recommended": rec,
+        "min_stocks": min_n,
+        "max_stocks": max_n,
+        "min_slot_inr": min_slot,
+        "actual_slot_inr": round(per_slot, 2),
+        "max_stock_wt_pct": max_wt,
+        "max_sector_wt_pct": max_sec,
+        "dp_drag_pct": dp_drag_pct,
+        "status": status,
+        "severity": sev,
+        "advice": advice,
+    }
+
+
+def compute_calls_and_average_sim(
+    sim_rows: list[dict],
+    cash_capital_inr: float,
+    focus_sym: str | None = None,
+    dip_pct: float = -8.0,
+    add_tranche_pct: float = 100.0,
+    max_stock_wt_pct: float = 15.0,
+) -> dict:
+    """Compute Buy / ATR-SL / 2R-3R Targets & Mid-Month Averaging / Buy-on-Dip risk analysis."""
+    syms = [str(r["Symbol"]).upper() for r in sim_rows if r.get("Symbol")]
+    if not syms:
+        return {"calls": [], "avg_sim": None}
+
+    tech: dict[str, dict] = {}
+    try:
+        tkrs = [f"{s}.NS" for s in syms]
+        raw = yf.download(tkrs, period="10mo", interval="1d", progress=False, auto_adjust=True, threads=True)
+        is_multi = isinstance(raw.columns, pd.MultiIndex)
+        for s in syms:
+            col = f"{s}.NS"
+            try:
+                c = raw["Close"][col].dropna() if is_multi else raw["Close"].dropna()
+                h = (raw["High"][col] if is_multi else raw["High"]).reindex(c.index).ffill()
+                l = (raw["Low"][col] if is_multi else raw["Low"]).reindex(c.index).ffill()
+                v = (raw["Volume"][col] if is_multi else raw["Volume"]).reindex(c.index).fillna(0.0)
+                if len(c) < 20:
+                    continue
+                px = float(c.iloc[-1])
+                e50 = float(c.ewm(span=50, adjust=False).mean().iloc[-1])
+                e200 = float(c.ewm(span=200, adjust=False).mean().iloc[-1]) if len(c) >= 180 else e50
+                tr = pd.concat([(h - l), (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
+                atr14 = float(tr.ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1])
+                v_avg = float(v.iloc[-21:-1].mean()) if len(v) > 21 else float(v.mean())
+                rvol = float(v.iloc[-1] / v_avg) if v_avg > 0 else 1.0
+                tech[s] = {"atr14": atr14, "e50": e50, "e200": e200, "rvol": rvol, "close": px}
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    cap = max(1.0, float(cash_capital_inr))
+    calls: list[dict] = []
+    for r in sim_rows:
+        s = str(r["Symbol"]).upper()
+        ltp = float(r.get("LTP") or 0.0)
+        qty = int(r.get("Qty") or 0)
+        if ltp <= 0:
+            continue
+        t = tech.get(s, {})
+        atr14 = float(t.get("atr14") or (ltp * 0.025))
+        e50 = float(t.get("e50") or ltp)
+        e200 = float(t.get("e200") or ltp)
+        rvol = float(t.get("rvol") or 1.0)
+
+        risk_pts = min(max(1.5 * atr14, ltp * 0.045), ltp * 0.11)
+        sl_px = round(max(1.0, ltp - risk_pts), 2)
+        t1_px = round(ltp + 2.0 * risk_pts, 2)
+        t2_px = round(ltp + 3.0 * risk_pts, 2)
+        risk_pct = round((risk_pts / ltp) * 100.0, 1)
+        max_loss_inr = round(qty * risk_pts, 2)
+        wt_pct = round((qty * ltp / cap) * 100.0, 1)
+
+        if ltp < e200:
+            avg_rule, rule_sev = "NO AVG (<EMA200 EXIT)", "pill-r"
+        elif ltp < e50 or rvol >= 1.8:
+            avg_rule, rule_sev = "WAIT (BELOW EMA50 / VOL)", "pill-a"
+        elif wt_pct >= max_stock_wt_pct:
+            avg_rule, rule_sev = "MAX WT REACHED", "pill-a"
+        else:
+            avg_rule, rule_sev = "1 DIP ADD ALLOWED", "pill-g"
+
+        calls.append({
+            "Symbol": s,
+            "Qty": qty,
+            "Wt_Pct": wt_pct,
+            "Entry": round(ltp, 2),
+            "SL": sl_px,
+            "Risk_Pct": risk_pct,
+            "T1_2R": t1_px,
+            "T2_3R": t2_px,
+            "Max_Port_Loss_INR": max_loss_inr,
+            "Avg_Rule": avg_rule,
+            "Rule_Sev": rule_sev,
+            "Above_E50": ltp >= e50,
+            "Above_E200": ltp >= e200,
+            "RVOL": round(rvol, 2),
+        })
+
+    avg_sim = None
+    if calls:
+        target_call = next((c for c in calls if c["Symbol"] == (focus_sym or "").upper()), calls[0])
+        base_qty = max(1, int(target_call["Qty"]))
+        entry0 = float(target_call["Entry"])
+        dip_px = round(max(1.0, entry0 * (1.0 + float(dip_pct) / 100.0)), 2)
+        add_budget = (base_qty * entry0) * (max(0.0, float(add_tranche_pct)) / 100.0)
+        add_qty = max(0, math.floor(add_budget / dip_px)) if dip_px > 0 else 0
+        tot_qty = base_qty + add_qty
+        new_avg = round(((base_qty * entry0) + (add_qty * dip_px)) / max(1, tot_qty), 2)
+        tot_cost = (base_qty * entry0) + (add_qty * dip_px)
+        new_cap = cap + (add_qty * dip_px) if tot_cost > cap else cap
+        new_wt_pct = round(((tot_qty * dip_px) / max(1.0, new_cap)) * 100.0, 1)
+        new_loss_at_sl = round(tot_qty * max(0.0, new_avg - float(target_call["SL"])), 2)
+        be_move_pct = round(((new_avg / dip_px) - 1.0) * 100.0, 1) if dip_px > 0 else 0.0
+
+        if not target_call["Above_E200"]:
+            verdict, v_sev = "BLOCK AVERAGE — BELOW EMA200 TREND BREAK", "pill-r"
+            why = "Averaging a falling stock below 200 EMA turns a -5% dip into a major portfolio drawdown; cut at SL instead."
+        elif new_wt_pct > max(18.0, max_stock_wt_pct + 2.0):
+            verdict, v_sev = f"OVERWEIGHT WARNING ({new_wt_pct}% IN ONE STOCK)", "pill-r"
+            why = f"Single-stock weight jumps from {target_call['Wt_Pct']}% -> {new_wt_pct}% (cap {max_stock_wt_pct:.0f}%). Cut SL risk jumps to ₹{new_loss_at_sl:,.0f}."
+        elif not target_call["Above_E50"] or target_call["RVOL"] >= 1.8:
+            verdict, v_sev = "CAUTION — WAIT FOR BASE / EMA50 RECLAIM", "pill-a"
+            why = f"RVOL {target_call['RVOL']}x or below EMA50 — let distribution cool down before adding dip tranche."
+        else:
+            verdict, v_sev = f"CONTROLLED DIP ADD ALLOWED ({new_wt_pct}% WT)", "pill-g"
+            why = f"Trend intact (>EMA50/200). Breakeven improves from {entry0:,.2f} -> {new_avg:,.2f} (+{be_move_pct}% bounce needed). Keep hard SL at ₹{target_call['SL']:,.2f}."
+
+        avg_sim = {
+            "Symbol": target_call["Symbol"],
+            "Entry0": entry0,
+            "Base_Qty": base_qty,
+            "Dip_Px": dip_px,
+            "Add_Qty": add_qty,
+            "Tot_Qty": tot_qty,
+            "New_Avg": new_avg,
+            "Old_Wt_Pct": target_call["Wt_Pct"],
+            "New_Wt_Pct": new_wt_pct,
+            "SL": target_call["SL"],
+            "New_Loss_At_SL_INR": new_loss_at_sl,
+            "Breakeven_Bounce_Pct": be_move_pct,
+            "Verdict": verdict,
+            "Severity": v_sev,
+            "Why": why,
+        }
+
+    return {"calls": calls, "avg_sim": avg_sim}

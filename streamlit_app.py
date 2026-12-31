@@ -57,6 +57,8 @@ from backtests.institutional_suite import (
     fetch_market_wire_news,
     fetch_stock_news_alerts,
     format_clients_update_telegram,
+    get_capital_basket_rules,
+    compute_calls_and_average_sim,
     load_client_baskets,
     load_stress_benchmarks,
     save_client_basket_record,
@@ -722,6 +724,26 @@ def cached_news_alerts(syms: tuple[str, ...]) -> list[dict]:
     return fetch_stock_news_alerts(syms, max_per_sym=2)
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_calls_and_average(
+    rows_key: tuple[tuple[str, int, float], ...],
+    cash_cap: float,
+    focus_sym: str,
+    dip_pct: float,
+    add_pct: float,
+    max_wt_pct: float,
+) -> dict:
+    sim_rows = [{"Symbol": s, "Qty": q, "LTP": p} for s, q, p in rows_key]
+    return compute_calls_and_average_sim(
+        sim_rows,
+        cash_cap,
+        focus_sym=focus_sym,
+        dip_pct=dip_pct,
+        add_tranche_pct=add_pct,
+        max_stock_wt_pct=max_wt_pct,
+    )
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_sidebar_corp_events(syms: tuple[str, ...]) -> list[dict]:
     """Concurrent 21-day corporate results/dividend watcher for left sidebar."""
@@ -1307,7 +1329,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         )
         render_html(
             f'<div class="aq-news-tape">'
-            f'<span class="aq-tape-badge">NEWS WIRE · CNBC / TV / INVESTING</span>'
+            f'<span class="aq-tape-badge">LIVE MARKET WIRE · ALL VERIFIED SOURCES</span>'
             f'<div class="aq-tape-viewport"><div class="aq-tape-track">{t_items_html}{t_items_html}</div></div>'
             f'</div>'
         )
@@ -1779,6 +1801,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
 
                 sim_opt = cached_opt_plan("NIFTY", 5)
                 sim = simulate_client_capital(client_cash, basket_picks, client_opt, sim_opt)
+                cap_rules = get_capital_basket_rules(client_cash, len(sim["rows"]))
                 sz_trs = "".join(
                     f'<tr><td><strong>{esc(r["Symbol"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(r.get("Industry", ""))}</div></td>'
                     f'<td class="num">{inr(r["LTP"])}</td><td class="num"><strong>{r["Qty"]}</strong></td>'
@@ -1787,15 +1810,65 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     for r in sim["rows"]
                 )
                 render_html(
+                    f'<div class="aq-card" style="margin:6px 0 8px;border-left:3px solid var(--aq-green);">'
+                    f'<div class="aq-card-hd"><span>📏 Portfolio Sizing Rulebook ({esc(cap_rules["tier"])})</span><span class="pill {cap_rules["severity"]}">{esc(cap_rules["status"])}</span></div>'
+                    f'<div style="font-size:12px;color:var(--aq-muted);">{esc(cap_rules["advice"])} &nbsp;|&nbsp; <strong style="color:var(--aq-text);">1L=4–6 · 2L=8 · 5L–10L=8–10 · 25L=10–12 · 50L–1Cr=12–15 Max</strong></div>'
+                    f'</div>'
                     f'<div class="aq-kpi-grid" style="margin-top:6px;">'
                     f'<div class="aq-kpi"><div class="aq-kpi-lbl">Simulated Cash Deployment</div><div class="aq-kpi-val">{inr(sim["deployed_inr"])}</div><div class="aq-kpi-sub pos">{sim["deploy_pct"]}% deployed · Fee {inr(sim["charges_inr"])}</div></div>'
                     f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Cash + LiquidBees Yield</div><div class="aq-kpi-val">{inr(sim["idle_inr"])}</div><div class="aq-kpi-sub pos">Est. +{inr(sim["liquid_yr_inr"])}/yr @ 6.5%</div></div>'
                     f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled NIFTY Option Lots</div><div class="aq-kpi-val">{sim["opt_lots"]} Lots</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Margin {inr(sim["opt_margin_used_inr"])} · {esc(sim["opt_strategy"])}</div></div>'
                     f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled Weekly Hedged Credit</div><div class="aq-kpi-val pos">{inr(sim["opt_weekly_credit_inr"])}</div><div class="aq-kpi-sub neg">Hard Max Loss {inr(sim["opt_max_loss_inr"])}</div></div>'
                     f'</div>'
-                    '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr><th>Top-8 Stock</th><th class="num">LTP</th><th class="num">Buy Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th><th class="aq-wrap">Selection Basis</th></tr></thead>'
+                    '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr><th>Basket Stock</th><th class="num">LTP</th><th class="num">Buy Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th><th class="aq-wrap">Selection Basis</th></tr></thead>'
                     f'<tbody>{sz_trs}</tbody></table></div>'
                 )
+                with st.expander("🎯 Client Call Levels (Buy / SL / 2R–3R Target) & Mid-Month Averaging / Buy-on-Dip Simulator", expanded=False):
+                    call_syms = [r["Symbol"] for r in sim["rows"]]
+                    av1, av2, av3 = st.columns([1.4, 1.0, 1.2], gap="small")
+                    with av1:
+                        avg_sym = st.selectbox("Select Stock to Test Dip / Average", call_syms or ["NIFTY"], key="sel_avg_sym")
+                    with av2:
+                        avg_dip = st.number_input("Dip / Call Drop %", min_value=-35.0, max_value=15.0, step=1.0, value=-8.0, key="inp_avg_dip")
+                    with av3:
+                        avg_tranche = st.number_input("Add Capital (% of Slot)", min_value=25.0, max_value=200.0, step=25.0, value=100.0, key="inp_avg_tr")
+                    rows_k = tuple((str(r["Symbol"]), int(r["Qty"]), float(r["LTP"])) for r in sim["rows"])
+                    c_res = cached_calls_and_average(
+                        rows_k,
+                        float(client_cash),
+                        str(avg_sym),
+                        float(avg_dip),
+                        float(avg_tranche),
+                        float(cap_rules["max_stock_wt_pct"]),
+                    )
+                    av = c_res.get("avg_sim")
+                    if av:
+                        render_html(
+                            f'<div class="aq-card" style="margin:6px 0 10px;border-left:3px solid var(--aq-amber);">'
+                            f'<div class="aq-card-hd"><span>⚖️ Average / Buy-on-Dip Simulation ({esc(av["Symbol"])} at {avg_dip:+.0f}% Drop · ₹{av["Dip_Px"]:,.2f})</span>'
+                            f'<span class="pill {av["Severity"]}">{esc(av["Verdict"])}</span></div>'
+                            f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;margin-bottom:6px;">'
+                            f'<span class="aq-chip">Qty: <strong>{av["Base_Qty"]} + {av["Add_Qty"]} = {av["Tot_Qty"]} sh</strong></span>'
+                            f'<span class="aq-chip">Weighted Avg: <strong>₹{av["Entry0"]:,.2f} &rarr; ₹{av["New_Avg"]:,.2f}</strong> (+{av["Breakeven_Bounce_Pct"]}% bounce needed)</span>'
+                            f'<span class="aq-chip">Stock Wt: <strong>{av["Old_Wt_Pct"]}% &rarr; {av["New_Wt_Pct"]}%</strong> (Tier Max {cap_rules["max_stock_wt_pct"]:.0f}%)</span>'
+                            f'<span class="aq-chip">Max Loss at SL ₹{av["SL"]:,.2f}: <strong class="neg">-{inr(av["New_Loss_At_SL_INR"])}</strong></span>'
+                            f'</div><div style="font-size:11.8px;color:var(--aq-muted);">{esc(av["Why"])}</div></div>'
+                        )
+                    c_trs = "".join(
+                        f'<tr><td><strong>{esc(cl["Symbol"])}</strong></td><td class="num">{cl["Qty"]} ({cl["Wt_Pct"]}%)</td>'
+                        f'<td class="num">{inr(cl["Entry"])}</td><td class="num neg"><strong>{inr(cl["SL"])}</strong> ({cl["Risk_Pct"]}%)</td>'
+                        f'<td class="num pos">{inr(cl["T1_2R"])}</td><td class="num pos">{inr(cl["T2_3R"])}</td>'
+                        f'<td class="num neg">-{inr(cl["Max_Port_Loss_INR"])}</td>'
+                        f'<td><span class="pill {cl["Rule_Sev"]}">{esc(cl["Avg_Rule"])}</span></td></tr>'
+                        for cl in c_res.get("calls", [])
+                    )
+                    render_html(
+                        '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
+                        '<th>Stock</th><th class="num">Qty (Wt%)</th><th class="num">Entry / CMP</th>'
+                        '<th class="num">ATR Hard SL</th><th class="num">Target 1 (2R)</th><th class="num">Target 2 (3R)</th>'
+                        '<th class="num">SL Port Risk ₹</th><th>Dip / Avg Guardrail</th>'
+                        f'</tr></thead><tbody>{c_trs}</tbody></table></div>'
+                    )
                 sc_cli = compute_live_risk_scorecard(nav_df, hist_df)
                 cli_html = build_client_basket_report_html(
                     client_name=client_label,
