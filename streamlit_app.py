@@ -28,6 +28,7 @@ from backtests.angel_connector import (
     prepare_angel_cnc_orders,
     send_telegram_alert,
 )
+from backtests.apex_fusion import compute_smc_confirmation, run_auto_immune_audit, scan_holdings_uoa_radar
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
 from backtests.institutional_suite import (
     build_client_audit_html,
@@ -337,7 +338,8 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     border-color: {t['border']} !important;
   }}
-  [data-testid="stButton"] > button {{
+  [data-testid="stButton"] > button,
+  [data-testid="stDownloadButton"] > button {{
     background: {t['surface']} !important;
     border: 1px solid {t['border']} !important;
     color: {t['text']} !important;
@@ -347,8 +349,25 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     padding: 0.42rem 0.95rem !important;
     box-shadow: {t['shadow']} !important;
   }}
-  [data-testid="stButton"] > button:hover {{
+  [data-testid="stButton"] > button p,
+  [data-testid="stButton"] > button span,
+  [data-testid="stDownloadButton"] > button p,
+  [data-testid="stDownloadButton"] > button span,
+  [data-testid="stDownloadButton"] > button svg {{
+    color: {t['text']} !important;
+    fill: {t['text']} !important;
+  }}
+  [data-testid="stButton"] > button:hover,
+  [data-testid="stDownloadButton"] > button:hover {{
     border-color: {t['accent']} !important;
+  }}
+  [data-testid="stMarkdownContainer"] code {{
+    background: {t['surface2']} !important;
+    color: {t['text']} !important;
+    border: 1px solid {t['border']} !important;
+    padding: 2px 6px !important;
+    border-radius: 6px !important;
+    font-size: 11px !important;
   }}
   [data-testid="stCheckbox"] label, [data-testid="stCheckbox"] span, [data-testid="stCheckbox"] p {{
     color: {t['text']} !important;
@@ -550,8 +569,8 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def cached_opt_plan(sym: str, dte_val: int) -> dict:
-    return build_hedged_option_plan(sym, dte=dte_val)
+def cached_opt_plan(sym: str, dte_val: int, tail_hedge: bool = False) -> dict:
+    return build_hedged_option_plan(sym, dte=dte_val, tail_hedge=tail_hedge)
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -562,6 +581,11 @@ def cached_corr_and_events(syms: tuple[str, ...], weights_items: tuple[tuple[str
 @st.cache_data(ttl=900, show_spinner=False)
 def cached_shock_and_news(syms: tuple[str, ...]) -> tuple[dict[str, dict], list[dict]]:
     return compute_daily_shock_metrics(syms), fetch_stock_news_alerts(syms, max_per_sym=2)
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_apex_intel(syms: tuple[str, ...]) -> tuple[dict[str, dict], list[dict]]:
+    return compute_smc_confirmation(syms), scan_holdings_uoa_radar(syms, None)
 
 
 def next_month_end_info(as_of_str: str, last_rebalance_str: str | None = None) -> dict:
@@ -658,14 +682,17 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
         default_idx=0,
     )
 
-    oc1, oc2, _ = st.columns([2.2, 1.3, 3.0], gap="small")
+    oc1, oc2, oc3, _ = st.columns([1.8, 1.0, 2.0, 1.7], gap="small")
     opt_choices = list(FALLBACK_INDEX_LOTS.keys()) + POPULAR_STOCK_OPTIONS
     with oc1:
         opt_sym = st.selectbox("Underlying (Live NSE Lot Size)", opt_choices, index=0, key="aq_opt_sym")
     with oc2:
         opt_dte = st.selectbox("DTE (Days)", [3, 5, 7, 14], index=1, key="aq_opt_dte")
+    with oc3:
+        hedge_mode = st.selectbox("Desk Mode (0% Naked)", ["Auto Hedged Credit", "Tail-Hedge Defense (Put Debit Spread)"], index=0, key="aq_opt_hmode")
 
-    op = cached_opt_plan(opt_sym, int(opt_dte))
+    use_tail = hedge_mode.startswith("Tail-Hedge")
+    op = cached_opt_plan(opt_sym, int(opt_dte), tail_hedge=use_tail)
     ind = op["indicators"]
     oi = op["oi_walls"]
     au = op["audit_6y"]
@@ -697,12 +724,18 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
     )
 
     if ev_lvl != "CLEAR":
-        render_html(f'<div class="aq-alert"><span>🛡️ <strong>Event &amp; NSE Holiday Guard:</strong> {esc(ev.get("action", ""))} · Next Macro: {esc(nxt_ev_txt)}</span><span class="pill {ev_pill}">{esc(ev_lvl)}</span></div>')
+        extra_tail_tip = " · Switch 'Desk Mode' above to Tail-Hedge Defense (Put Debit Spread) for Budget/crash shield." if (ev_lvl == "HIGH_BLOCK" and not use_tail) else ""
+        render_html(f'<div class="aq-alert"><span>🛡️ <strong>Event &amp; NSE Holiday Guard:</strong> {esc(ev.get("action", ""))} · Next Macro: {esc(nxt_ev_txt)}{esc(extra_tail_tip)}</span><span class="pill {ev_pill}">{esc(ev_lvl)}</span></div>')
 
     stk_up = ev.get("stock_upcoming") or []
     stk_up_txt = " · ".join(f'{esc(u["name"])} ({esc(u["date"])})' for u in stk_up[:2]) if stk_up else ""
 
     if opt_sub.startswith("Trade Setup"):
+        is_tail = bool(op.get("is_tail_hedge"))
+        c_lbl = f'Max Tail Gain ({op["dte"]}D / {tdte}T)' if is_tail else f'Est. Net Credit ({op["dte"]}D / {tdte}T)'
+        c_val = op.get("max_profit_inr", op["net_credit_inr"]) if is_tail else op["net_credit_inr"]
+        c_sub = f'Debit Paid {inr(abs(op["net_credit_inr"]))}' if is_tail else f'{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty'
+        l_sub = f'60% Decay Stop: {inr(op["sl_trigger_inr"])}' if is_tail else f'SL 1.6x Trigger: {inr(op["sl_trigger_inr"])}'
         render_html(
             f'<div class="aq-card" style="margin-bottom:8px;border-left:3px solid var(--aq-accent);">'
             f'<div class="aq-card-hd"><span>📋 SUGGESTED WEEKLY TRADE SETUP (SIGNAL ONLY — NOT AN OPEN POSITION)</span><span class="pill pill-n">OPEN POSITIONS: {open_opt_cnt}</span></div>'
@@ -714,8 +747,8 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
             f'</div></div>'
             f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Net Credit ({op["dte"]}D / {tdte}T)</div><div class="aq-kpi-val pos">{inr(op["net_credit_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hard Max Loss Cap</div><div class="aq-kpi-val neg">{inr(op["max_loss_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">SL 1.6x Trigger: {inr(op["sl_trigger_inr"])}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{c_lbl}</div><div class="aq-kpi-val pos">{inr(c_val)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{c_sub}</div></div>'
+            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hard Max Loss Cap</div><div class="aq-kpi-val neg">{inr(op["max_loss_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{l_sub}</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Margin &amp; Entry Fees</div><div class="aq-kpi-val">{inr(op["est_margin_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Entry Costs: {inr(op["entry_costs_inr"])}</div></div>'
             f'<div class="aq-kpi"><div class="aq-kpi-lbl">{tdte}T Expected Move (1σ)</div><div class="aq-kpi-val">±{op["exp_move_pts"]:.0f} pts</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["exp_low"]:,.0f} – {op["exp_high"]:,.0f}</div></div>'
             f'</div>'
@@ -735,7 +768,7 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
             if not is_client:
                 ex1, ex2 = st.columns([1.8, 3.2], gap="small")
                 with ex1:
-                    if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK"), key="btn_log_opt_paper", use_container_width=True):
+                    if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK" and not use_tail), key="btn_log_opt_paper", use_container_width=True):
                         res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
                         if res_ex["ok"]:
                             st.cache_data.clear()
@@ -747,10 +780,15 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
                     sync_msg = "GitHub Sync ACTIVE (Reboot-Proof)" if is_github_sync_configured() else "GitHub Actions 24/7 SL Monitor Active · Cloud UI saves require GITHUB_TOKEN Secret"
                     st.caption(f"0% Naked Rule Enforced · Auto SL 1.6x monitored every 30m · {sync_msg}")
             payoff_svg = build_option_payoff_svg(op, theme)
+            p_pill_txt = (
+                f'MAX GAIN +{inr(op.get("max_profit_inr", 0.0))} · MAX LOSS -{inr(op["max_loss_inr"])}'
+                if is_tail
+                else f'CREDIT +{inr(op["net_credit_inr"])} · MAX LOSS -{inr(op["max_loss_inr"])}'
+            )
             render_html(
                 f'<div class="aq-card" style="margin-top:8px;margin-bottom:10px;">'
                 f'<div class="aq-card-hd"><span>Expiry Payoff Diagram ({esc(op["strategy"])} · Breakevens &amp; Max Loss Shield)</span>'
-                f'<span class="pill pill-g">CREDIT +{inr(op["net_credit_inr"])} · MAX LOSS -{inr(op["max_loss_inr"])}</span></div>'
+                f'<span class="pill pill-g">{p_pill_txt}</span></div>'
                 f'{payoff_svg}</div>'
             )
         else:
@@ -1029,12 +1067,14 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         shock_home, _ = cached_shock_and_news(tuple(h["Symbol"] for h in holdings))
         mm_active = [a for a in evaluate_midmonth_stock_alerts(holdings, nav, shock_metrics=shock_home) if a["Flag"] != "OK"]
         sc_card = compute_live_risk_scorecard(nav_df, hist_df)
+        integrity_home = run_auto_immune_audit(holdings, nav, tot_stock, tot_idle)
         mm_badge = f'<span class="pill pill-a">{len(mm_active)} MID-MONTH FLAG</span>' if mm_active else '<span class="pill pill-g">ALL 8 CLEAR</span>'
+        int_badge = f'<span class="pill {"pill-g" if integrity_home["all_ok"] else "pill-r"}">INTEGRITY {esc(integrity_home["status"])} · {esc(integrity_home["git_sha"])}</span>'
         sc_c1, sc_c2 = st.columns([3.8, 1.3], gap="small")
         with sc_c1:
             render_html(
                 f'<div class="aq-card" style="margin-bottom:8px;">'
-                f'<div class="aq-card-hd"><span>Institutional Risk Scorecard &amp; Dynamic LiquidBees Yield (Pro-Forma 6.5%)</span>{mm_badge}</div>'
+                f'<div class="aq-card-hd"><span>Institutional Risk Scorecard &amp; Dynamic LiquidBees Yield (Pro-Forma 6.5%)</span><span>{int_badge} &nbsp; {mm_badge}</span></div>'
                 f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">'
                 f'<span class="aq-chip">5Y Audited: <strong>{sc_card["audit_5y_cagr"]:+.2f}% CAGR</strong> · Sharpe <strong>{sc_card["audit_5y_sharpe"]}</strong> · Calmar <strong>{sc_card["audit_5y_calmar"]}</strong> · MaxDD <strong class="neg">{sc_card["audit_5y_maxdd"]}%</strong></span>'
                 f'<span class="aq-chip">Live Desk: Realized <strong class="{"pos" if sc_card["realized_pnl_inr"]>=0 else "neg"}">{sc_card["realized_pnl_inr"]:+,.2f}</strong> · Win <strong>{sc_card["win_rate_pct"]}%</strong> · PF <strong>{sc_card["profit_factor"]}</strong> · Live DD <strong>{sc_card["live_maxdd_pct"]}%</strong></span>'
@@ -1059,6 +1099,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 liquid_info=liq_info,
                 opt_cap_inr=pools["options_hedged_inr"],
                 opt_realized_inr=opt_realized_all,
+                integrity_audit=integrity_home,
             )
             st.download_button(
                 "📄 Client Audit Statement (.html/PDF)",
@@ -1081,7 +1122,8 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     _, s_ltp, _, _, s_day = prices.get(s_sym, (as_of, float(sr["Close"]), float(sr["Close"]), 0.0, 0.0))
                     s_sig = str(sr["Signal"])
                     s_cls = "pos" if s_day >= 0 else "neg"
-                    pill = '<span class="pill pill-g">HOLD</span>' if s_sig.startswith("BUY") else '<span class="pill pill-n">RADAR</span>'
+                    hold_txt = "UPTREND" if is_neutral else "HOLD"
+                    pill = f'<span class="pill pill-g">{hold_txt}</span>' if s_sig.startswith("BUY") else '<span class="pill pill-n">RADAR</span>'
                     watch_rows_html.append(
                         f'<div class="aq-watch-row">'
                         f'<div><strong>{esc(s_sym)}</strong> {pill}<div style="font-size:10.5px;color:var(--aq-muted);">{s_ind}</div></div>'
@@ -1179,7 +1221,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
             elif s_lbl == "Mid-Month Guard":
                 shock_map, news_list = cached_shock_and_news(tuple(h["Symbol"] for h in holdings))
                 mm_rows = evaluate_midmonth_stock_alerts(holdings, nav, shock_metrics=shock_map)
-                w_items_mm = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 4)) for h in holdings)
+                w_items_mm = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 2)) for h in holdings)
                 ce_mm = cached_corr_and_events(tuple(h["Symbol"] for h in holdings), w_items_mm)
                 tail_h = compute_macro_tail_hedge(nav, ce_mm["port_beta"], nifty_now, nifty_lot=65)
                 m_trs = [
@@ -1223,6 +1265,29 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     f'<div class="aq-card"><div class="aq-card-hd"><span>📰 Holdings Red/Green Catalyst News Radar (7D)</span><span class="pill pill-n">ASM · SEBI · JV · ORDERS</span></div>{ev_rows_html}</div>'
                     '</div>'
                 )
+                smc_map, uoa_rows = cached_apex_intel(tuple(h["Symbol"] for h in holdings))
+                uoa_tr_list = []
+                for u in uoa_rows:
+                    pw_s = f'{u["Put_Wall"]:,.0f}' if u["Put_Wall"] else "--"
+                    cw_s = f'{u["Call_Wall"]:,.0f}' if u["Call_Wall"] else "--"
+                    smc_u = smc_map.get(u["Symbol"]) or {}
+                    uoa_tr_list.append(
+                        f'<tr><td><strong>{esc(u["Symbol"])}</strong> <span class="pill pill-n">{esc(u["Segment"])}</span></td>'
+                        f'<td>{esc(u["Lot"])}</td><td>{esc(u["Expiry"])}</td>'
+                        f'<td class="num">{u["PCR"] if u["PCR"] is not None else "--"}</td>'
+                        f'<td class="num">{pw_s} / {cw_s}</td>'
+                        f'<td><span class="pill {esc(u["Severity"])}">{esc(u["Flow_Bias"])}</span></td>'
+                        f'<td>{esc(smc_u.get("Stage", "--"))} · <strong>{esc(smc_u.get("Structure", "--"))}</strong> <span class="pill {esc(smc_u.get("Severity", "pill-n"))}">SMC {smc_u.get("SMC_Score", "--")}</span></td>'
+                        f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(u["Note"])}</td></tr>'
+                    )
+                uoa_trs = "".join(uoa_tr_list)
+                render_html(
+                    '<div class="aq-card" style="margin-bottom:8px;"><div class="aq-card-hd"><span>🔍 ApexScreener Fusion: Pre-News Derivatives UOA Radar + SMC Structure Confirmation</span><span class="pill pill-g">NSE F&amp;O MASTER + V25 SMC</span></div></div>'
+                    '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
+                    '<th>Symbol &amp; Seg</th><th>Lot</th><th>Expiry</th><th class="num">PCR</th>'
+                    '<th class="num">Put / Call Wall</th><th>Pre-News F&amp;O Flow</th><th>SMC V25 (Stage · BOS/OB)</th><th>Derivatives / Flow Read</th>'
+                    f'</tr></thead><tbody>{uoa_trs}</tbody></table></div>'
+                )
                 if not is_client and holdings:
                     with st.expander("⚡ PIN-Gated Mid-Month Book / Emergency Exit Desk (Individual Stock)", expanded=False):
                         mc1, mc2, mc3, mc4 = st.columns([1.2, 1.4, 1.6, 1.0], gap="small")
@@ -1254,7 +1319,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                                         st.success(f"Executed {mode_code} {mm_sym} x{res_mm['qty_sold']} @ ₹{res_mm['price']:,.2f} | Realized ₹{res_mm['realized_pnl']:+,.2f} | Sync: {(res_mm.get('sync') or {}).get('status', 'LOCAL')}")
                                         st.rerun()
             elif s_lbl == "Risk, Beta & Events":
-                w_items = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 4)) for h in holdings)
+                w_items = tuple((h["Symbol"], round(h["Value"] / max(1.0, tot_stock), 2)) for h in holdings)
                 ce_data = cached_corr_and_events(tuple(h["Symbol"] for h in holdings), w_items)
                 liq_info = compute_liquid_cash_overlay(nav_df, tot_idle, regime, nav)
                 r1, r2, r3 = st.columns(3, gap="small")
@@ -1298,6 +1363,26 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                         beta_s = ce_data["betas"].get(r_s, "--")
                         tb_c.append(f'<tr><td><strong>{esc(r_s)}</strong> <span style="color:var(--aq-muted);font-size:10.5px;">(β {beta_s})</span></td>{"".join(tds)}</tr>')
                     render_html(f'<div class="aq-tbl-wrap" style="margin-top:10px;"><table class="aq-tbl"><thead><tr><th>6M Daily Correlation &amp; Beta</th>{th_c}</tr></thead><tbody>{"".join(tb_c)}</tbody></table></div>')
+
+                smc_re, uoa_re = cached_apex_intel(tuple(h["Symbol"] for h in holdings))
+                opt_re = cached_opt_plan("NIFTY", 5)
+                ia_re = run_auto_immune_audit(holdings, nav, tot_stock, tot_idle, opt_plan=opt_re, uoa_rows=uoa_re)
+                ia_trs = "".join(
+                    f'<tr><td><strong>{esc(c["check"])}</strong></td><td><span class="pill {"pill-g" if c["ok"] else "pill-r"}">{"PASS" if c["ok"] else "WARN"}</span></td><td style="color:var(--aq-muted);font-size:11.5px;">{esc(c["detail"])}</td></tr>'
+                    for c in ia_re["checks"]
+                )
+                smc_trs = "".join(
+                    f'<tr><td><strong>{esc(sym)}</strong></td><td>{esc(d["Stage"])}</td><td><strong>{esc(d["Structure"])}</strong></td>'
+                    f'<td>{esc(d["Zone"])}</td><td>{esc(d["Liquidity"])}</td><td class="num"><strong>{d["SMC_Score"]}</strong></td>'
+                    f'<td><span class="pill {esc(d["Severity"])}">{esc(d["Verdict"])}</span></td></tr>'
+                    for sym, d in smc_re.items()
+                )
+                render_html(
+                    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin-top:12px;">'
+                    f'<div class="aq-tbl-wrap"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🛡️ Auto-Immune Mathematical Integrity Passport</span><span class="pill {"pill-g" if ia_re["all_ok"] else "pill-r"}">{esc(ia_re["status"])} · {esc(ia_re["git_sha"])}</span></div><table class="aq-tbl"><thead><tr><th>Invariant</th><th>State</th><th>Live Audit Proof</th></tr></thead><tbody>{ia_trs}</tbody></table></div>'
+                    f'<div class="aq-tbl-wrap"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>📐 ApexScreener V25 SMC Structure Breakdown</span><span class="pill pill-n">BOS · OB · FVG</span></div><table class="aq-tbl"><thead><tr><th>Symbol</th><th>Stage</th><th>Structure</th><th>Zone</th><th>Liquidity</th><th class="num">Score</th><th>Verdict</th></tr></thead><tbody>{smc_trs}</tbody></table></div>'
+                    '</div>'
+                )
             elif s_lbl == "Stress Test & Sizer":
                 bench = load_stress_benchmarks()
                 eps = bench.get("episodes", [])

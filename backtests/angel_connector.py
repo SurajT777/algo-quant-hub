@@ -61,6 +61,7 @@ _OPT_UNDERLYING_MAP = {
 
 _AUTH_LOCK = threading.Lock()
 _QUOTE_LOCK = threading.Lock()
+_SCRIP_LOCK = threading.Lock()
 _LAST_QUOTE_TS = 0.0
 _MEM_SCRIP_CACHE: dict | None = None
 
@@ -223,53 +224,57 @@ def get_compact_scrip_cache(force: bool = False) -> dict:
         except Exception:
             pass
 
-    req = urllib.request.Request(SCRIP_MASTER_URL, headers={"User-Agent": "Mozilla/5.0"})
-    raw = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "ignore"))
-    eq_map: dict[str, dict] = {}
-    opts_map: dict[str, list[dict]] = {}
+    with _SCRIP_LOCK:
+        if not force and _MEM_SCRIP_CACHE and _MEM_SCRIP_CACHE.get("date") == today_str:
+            return _MEM_SCRIP_CACHE
+        req = urllib.request.Request(SCRIP_MASTER_URL, headers={"User-Agent": "Mozilla/5.0"})
+        raw = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "ignore"))
+        eq_map: dict[str, dict] = {}
+        opts_map: dict[str, list[dict]] = {}
 
-    for row in raw:
-        exch = row.get("exch_seg", "")
-        sym = row.get("symbol", "")
-        name = str(row.get("name", "")).upper()
-        inst = row.get("instrumenttype", "")
+        for row in raw:
+            exch = row.get("exch_seg", "")
+            sym = row.get("symbol", "")
+            name = str(row.get("name", "")).upper()
+            inst = row.get("instrumenttype", "")
 
-        if exch == "NSE" and sym.endswith("-EQ"):
-            base = sym[:-3].upper()
-            eq_map[base] = {
-                "token": str(row["token"]),
-                "symbol": sym,
-                "cas": bool(row.get("is_cas_enabled", False)),
-                "freeze_qty": int(float(row.get("freeze_qty", 0) or 0)),
-            }
-        elif exch in ("NFO", "BFO") and inst in ("OPTIDX", "OPTSTK") and (sym.endswith("CE") or sym.endswith("PE")):
-            exp_raw = str(row.get("expiry", "")).strip()
-            if not exp_raw:
-                continue
-            try:
-                exp_d = datetime.strptime(exp_raw, "%d%b%Y").date()
-            except Exception:
-                continue
-            if exp_d < today_d or exp_d > max_opt_exp:
-                continue
-            key = f"{exch}:{name}"
-            strike_val = round(float(row.get("strike", 0) or 0) / 100.0, 2)
-            opts_map.setdefault(key, []).append({
-                "token": str(row["token"]),
-                "symbol": sym,
-                "expiry": exp_d.strftime("%Y-%m-%d"),
-                "strike": strike_val,
-                "kind": sym[-2:],
-                "lot": int(float(row.get("lotsize", 1) or 1)),
-            })
+            if exch == "NSE" and sym.endswith("-EQ"):
+                base = sym[:-3].upper()
+                eq_map[base] = {
+                    "token": str(row["token"]),
+                    "symbol": sym,
+                    "cas": bool(row.get("is_cas_enabled", False)),
+                    "freeze_qty": int(float(row.get("freeze_qty", 0) or 0)),
+                }
+            elif exch in ("NFO", "BFO") and inst in ("OPTIDX", "OPTSTK") and (sym.endswith("CE") or sym.endswith("PE")):
+                exp_raw = str(row.get("expiry", "")).strip()
+                if not exp_raw:
+                    continue
+                try:
+                    exp_d = datetime.strptime(exp_raw, "%d%b%Y").date()
+                except Exception:
+                    continue
+                if exp_d < today_d or exp_d > max_opt_exp:
+                    continue
+                key = f"{exch}:{name}"
+                strike_val = round(float(row.get("strike", 0) or 0) / 100.0, 2)
+                opts_map.setdefault(key, []).append({
+                    "token": str(row["token"]),
+                    "symbol": sym,
+                    "expiry": exp_d.strftime("%Y-%m-%d"),
+                    "strike": strike_val,
+                    "kind": sym[-2:],
+                    "lot": int(float(row.get("lotsize", 1) or 1)),
+                })
 
-    compact = {"date": today_str, "eq": eq_map, "opts": opts_map}
-    _MEM_SCRIP_CACHE = compact
-    try:
-        SCRIP_CACHE_PATH.write_text(json.dumps(compact), encoding="utf-8")
-    except Exception:
-        pass
-    return compact
+        del raw
+        compact = {"date": today_str, "eq": eq_map, "opts": opts_map}
+        _MEM_SCRIP_CACHE = compact
+        try:
+            SCRIP_CACHE_PATH.write_text(json.dumps(compact), encoding="utf-8")
+        except Exception:
+            pass
+        return compact
 
 
 def fetch_angel_nse_quotes(symbols: list[str]) -> dict:

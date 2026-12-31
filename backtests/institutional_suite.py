@@ -680,6 +680,7 @@ def build_client_audit_html(
     liquid_info: dict,
     opt_cap_inr: float,
     opt_realized_inr: float,
+    integrity_audit: dict | None = None,
 ) -> str:
     """Create a standalone printable institutional HTML Client Audit Statement (Save as PDF via Ctrl+P)."""
     e = lambda x: html.escape(str(x))
@@ -715,6 +716,17 @@ def build_client_audit_html(
                 for _, r in hist_df.iterrows()
             )
             + "</tbody></table>"
+        )
+
+    integrity_html = ""
+    if integrity_audit:
+        i_rows = "".join(
+            f"<tr><td><strong>{e(c['check'])}</strong></td><td>{'PASS ✅' if c['ok'] else 'WARN ⚠️'}</td><td>{e(c['detail'])}</td></tr>"
+            for c in integrity_audit.get("checks", [])
+        )
+        integrity_html = (
+            f"<h2>4. Auto-Immune Mathematical Integrity Stamp ({e(integrity_audit.get('status', 'PASS'))} · Git {e(integrity_audit.get('git_sha', ''))})</h2>"
+            f"<table><thead><tr><th>Mathematical Invariant / Data Policy</th><th>Result</th><th>Live Verification Proof</th></tr></thead><tbody>{i_rows}</tbody></table>"
         )
 
     gen_ts = ist_now().strftime("%Y-%m-%d %H:%M IST")
@@ -757,6 +769,7 @@ def build_client_audit_html(
   {cl_rows}
   <h2>3. Immutable Execution Order Book Audit Log</h2>
   <table><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Fill ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Audit Reason / Rule</th></tr></thead><tbody>{ob_rows}</tbody></table>
+  {integrity_html}
   <div class="ft">
     <strong>Brokerage &amp; Statutory Cost Basis:</strong> Normal discount-broker CNC delivery (₹0 brokerage + 0.10% STT Buy/Sell + 0.015% Stamp Buy + NSE/SEBI/18% GST + ₹15.93 CDSL DP per exited SELL). Options strictly 100% defined-risk credit spreads/Iron Condors (₹20/leg discount broker + statutory).<br>
     <strong>Idle Cash Parking (Pro-Forma 6.5% LIQUIDBEES Overlay):</strong> ₹{liquid_info['idle_cash_inr']:,.2f} current idle cash est. ₹{liquid_info['monthly_est_inr']:,.2f}/mo (or ₹{liquid_info['riskoff_monthly_inr']:,.2f}/mo when NIFTY &le; EMA200 RISK-OFF). Verified via GitHub immutable commit history (SurajT777/algo-quant-hub).

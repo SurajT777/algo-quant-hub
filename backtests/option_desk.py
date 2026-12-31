@@ -196,8 +196,8 @@ def _round_strike(px: float, step: float) -> float:
     return round(px / step) * step
 
 
-def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
-    """Compute live indicators, regime, and strictly-hedged spread legs (0% Naked)."""
+def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bool = False) -> dict:
+    """Compute live indicators, regime, and strictly-hedged spread legs (0% Naked or Tail Debit Shield)."""
     lots = fetch_all_nse_lot_sizes()
     lot_size = lots.get(symbol, FALLBACK_INDEX_LOTS.get(symbol, 50))
     is_index = symbol in INDEX_YF_MAP
@@ -282,8 +282,11 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
     ev_risk["stock_sources"] = stock_ev["sources"]
     trading_dte = ev_risk["trading_dte"]
 
-    # Regime classification matching our 6Y audited system + Event Spike Guard
-    if ev_risk["level"] == "HIGH_BLOCK":
+    # Regime classification matching our 6Y audited system + Event Spike Guard / Tail-Hedge Defense
+    if tail_hedge:
+        regime = "TAIL HEDGE DEFENSE (PORTFOLIO SHIELD)"
+        strategy_name = "Put Debit Spread (Tail Shield)"
+    elif ev_risk["level"] == "HIGH_BLOCK":
         regime = "EVENT BLOCKED (STAY FLAT)"
         strategy_name = "NO TRADE — Major Event Guard (Stay Flat)"
     elif vix_now >= 22.0:
@@ -360,7 +363,14 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         return bs_price(spot, strike, t_yr, iv_dec * iv_mult, kind)
 
     leg_specs: list[tuple[str, str, str, float, float, str]] = []
-    if "Bull Put" in strategy_name:
+    if "Put Debit Spread" in strategy_name:
+        k_b = _round_strike(spot, step)
+        k_s = _bound_oi_put(k_b - wing)
+        leg_specs = [
+            ("Long ATM Put (Shield)", "PE", "BUY", k_b, 1.02, "Crash Protection Buyer"),
+            ("Short OTM Put (Cost Cap)", "PE", "SELL", k_s, 1.08, "Reduces Debit Cost"),
+        ]
+    elif "Bull Put" in strategy_name:
         k_s = _bound_oi_put(_round_strike(spot - (0.70 + event_cushion) * exp_move, step))
         k_l = k_s - wing
         leg_specs = [
@@ -397,8 +407,17 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
 
     net_credit_pts = sum(lg["Prem"] if lg["Side"] == "SELL" else -lg["Prem"] for lg in legs)
     net_credit_inr = round(net_credit_pts * lot_size, 2)
-    max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2) if legs else 0.0
-    sl_trigger_inr = round(min(1.6 * net_credit_inr, max_loss_inr), 2) if legs else 0.0
+    is_debit = tail_hedge or (net_credit_pts < 0)
+    if is_debit and legs:
+        debit_pts = max(0.0, -net_credit_pts)
+        spread_w = abs(float(legs[0]["Strike"]) - float(legs[1]["Strike"])) if len(legs) >= 2 else wing
+        max_loss_inr = round(debit_pts * lot_size, 2)
+        max_profit_inr = round(max(0.0, (spread_w - debit_pts) * lot_size), 2)
+        sl_trigger_inr = round(0.60 * max_loss_inr, 2)
+    else:
+        max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2) if legs else 0.0
+        max_profit_inr = max(0.0, net_credit_inr)
+        sl_trigger_inr = round(min(1.6 * net_credit_inr, max_loss_inr), 2) if legs else 0.0
 
     brk_tot, stt_tot, exch_tot, sebi_tot, stamp_tot, gst_tot, slip_tot = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for lg in legs:
@@ -430,9 +449,16 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
         "slippage": round(slip_tot, 2),
         "total": entry_costs_inr,
     }
-    est_margin_inr = round(max(max_loss_inr * 2.2, (wing * lot_size) * 2.1), 2) if legs else 0.0
+    est_margin_inr = max_loss_inr if (is_debit and legs) else (round(max(max_loss_inr * 2.2, (wing * lot_size) * 2.1), 2) if legs else 0.0)
 
-    if ev_risk["level"] == "HIGH_BLOCK":
+    if tail_hedge:
+        why_reason = (
+            f"Budget / Macro / VIX Tail-Hedge Defense: Bought ATM Put ({legs[0]['Strike']:,.0f} PE) + "
+            f"Sold OTM Put ({legs[1]['Strike']:,.0f} PE) -> 100% bounded debit loss (₹{max_loss_inr:,.0f}) covers sudden crash up to ₹{max_profit_inr:,.0f} gain."
+            if len(legs) >= 2
+            else "Put Debit Spread Tail Hedge."
+        )
+    elif ev_risk["level"] == "HIGH_BLOCK":
         ev_names = ", ".join(e["name"] for e in ev_risk["events_in_window"])
         why_reason = f"Event / Corp-Action Guard BLOCKED: {ev_names} window ke andar aa raha hai -> Short credit paused (Stay Flat)."
     elif vix_now >= 22.0:
@@ -489,8 +515,10 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5) -> dict:
             "quota": chain_res.get("quota", {"used_today": 0, "daily_cap": 4500, "rpm_cap": 38}),
         },
         "legs": legs,
+        "is_tail_hedge": bool(tail_hedge),
         "net_credit_pts": round(net_credit_pts, 2),
         "net_credit_inr": net_credit_inr,
+        "max_profit_inr": round(max_profit_inr, 2),
         "max_loss_inr": max_loss_inr,
         "sl_trigger_inr": sl_trigger_inr,
         "entry_costs_inr": entry_costs_inr,
@@ -529,8 +557,8 @@ def execute_option_paper_trade(plan: dict, opt_pool_inr: float = 400_000.0) -> d
     legs = plan.get("legs") or []
     if len(legs) not in (2, 4):
         return {"ok": False, "msg": "Blocked: Only strictly hedged 2-leg Spreads or 4-leg Iron Condors allowed (0% Naked)."}
-    if plan.get("event_risk", {}).get("level") == "HIGH_BLOCK":
-        return {"ok": False, "msg": "Blocked by Event / Corporate Action Guard — Stay Flat."}
+    if plan.get("event_risk", {}).get("level") == "HIGH_BLOCK" and (not plan.get("is_tail_hedge")):
+        return {"ok": False, "msg": "Blocked by Event / Corporate Action Guard — Stay Flat (or switch to Tail-Hedge Defense)."}
 
     df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame(columns=OPT_COLS)
     used_margin = float(df[df["Status"] == "OPEN"]["Margin_Used_INR"].sum()) if not df.empty else 0.0
@@ -653,7 +681,7 @@ def evaluate_open_option_positions(auto_close: bool = True) -> dict:
         live_legs = fetch_angel_specific_option_legs(sym, chain_exp or exp_d.strftime("%Y-%m-%d"), [(lg["Strike"], lg["Kind"]) for lg in legs]) if (angel_live and not is_exp) else {}
 
         gross_mtm, ex_cost, net_mtm = _calc_spread_mtm_inr(legs, spot, rem_t, vix_now, lot_sz, cred_inr, ent_cost, is_exp, live_leg_quotes=live_legs)
-        sl_lim = -1.6 * cred_inr
+        sl_lim = (-0.60 * abs(cred_inr)) if cred_inr < 0 else (-1.6 * cred_inr)
 
         if auto_close and (is_exp or gross_mtm <= sl_lim):
             final_gross = max(-max_loss_cap, sl_lim if (not is_exp and gross_mtm <= sl_lim) else gross_mtm)
