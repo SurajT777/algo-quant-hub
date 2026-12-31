@@ -6,6 +6,7 @@ Navigation:
 - Strict Capital & Ledger Separation: Stocks Pool (₹2L) & Options Pool (₹4L)
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import html
 import json
@@ -60,7 +61,7 @@ from backtests.institutional_suite import (
     save_client_basket_record,
     simulate_client_capital,
 )
-from backtests.nse_calendar import assess_option_event_risk, ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
+from backtests.nse_calendar import assess_option_event_risk, assess_stock_corporate_events, ist_now, is_nse_trading_day, last_trading_day_as_of_now, next_month_rebalance_info
 from backtests.option_desk import (
     FALLBACK_INDEX_LOTS,
     POPULAR_STOCK_OPTIONS,
@@ -87,7 +88,7 @@ st.set_page_config(
     page_title="Algo Quant Terminal — Stocks & Hedged Options",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 THEMES = {
@@ -271,10 +272,24 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   }}
   {toolbar_rule}
   .block-container, [data-testid="stMainBlockContainer"] {{
-    max-width: 1840px !important;
-    width: 97% !important;
-    padding: 0.85rem 1.35rem 1.45rem !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    padding: 0.85rem 1.25rem 1.45rem !important;
     margin: 0 auto !important;
+  }}
+  [data-testid="stSidebar"] {{
+    background: {t['surface']} !important;
+    border-right: 1px solid {t['border']} !important;
+    color: {t['text']} !important;
+    backdrop-filter: blur(22px) !important;
+  }}
+  [data-testid="stSidebar"] > div:first-child {{
+    padding: 0.85rem 0.78rem 1.4rem !important;
+  }}
+  [data-testid="stSidebarCollapseButton"] svg,
+  [data-testid="collapsedControl"] svg {{
+    color: {t['text']} !important;
+    fill: {t['text']} !important;
   }}
   [data-testid="stVerticalBlock"] {{
     gap: 0.42rem !important;
@@ -345,16 +360,34 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   li[role="option"]:hover {{
     background: {t['hover']} !important;
   }}
-  [data-testid="stSelectbox"] label p, [data-testid="stNumberInput"] label p {{
+  [data-testid="stSelectbox"] label p,
+  [data-testid="stNumberInput"] label p,
+  [data-testid="stTextInput"] label p {{
     color: {t['muted']} !important;
     font-size: 12px !important;
     font-weight: 600 !important;
   }}
-  [data-testid="stNumberInput"] input {{
+  [data-testid="stNumberInput"] input,
+  [data-testid="stTextInput"] input {{
     background: {t['surface']} !important;
     color: {t['text']} !important;
     border: 1px solid {t['border']} !important;
     border-radius: 10px !important;
+  }}
+  [data-testid="stTextInput"] > div > div,
+  [data-testid="stNumberInput"] > div > div {{
+    background: {t['surface']} !important;
+    border-color: {t['border']} !important;
+    border-radius: 10px !important;
+  }}
+  [data-testid="stExpander"] {{
+    background: {t['surface']} !important;
+    border: 1px solid {t['border']} !important;
+    border-radius: 14px !important;
+  }}
+  [data-testid="stExpander"] summary p {{
+    color: {t['text']} !important;
+    font-weight: 600 !important;
   }}
   [data-testid="stNumberInput"] button {{
     background: {t['surface2']} !important;
@@ -656,6 +689,37 @@ def cached_shock_metrics(syms: tuple[str, ...]) -> dict[str, dict]:
 @st.cache_data(ttl=1800, show_spinner=False)
 def cached_news_alerts(syms: tuple[str, ...]) -> list[dict]:
     return fetch_stock_news_alerts(syms, max_per_sym=2)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_sidebar_corp_events(syms: tuple[str, ...]) -> list[dict]:
+    """Concurrent 21-day corporate results/dividend watcher for left sidebar."""
+    if not syms:
+        return []
+    today_d = ist_now().date()
+    events: list[dict] = []
+
+    def _one(s: str) -> list[dict]:
+        rows: list[dict] = []
+        try:
+            res = assess_stock_corporate_events(s, start_d=today_d, cal_dte=21)
+            for item in res.get("upcoming", []):
+                try:
+                    d_obj = datetime.strptime(item["date"], "%Y-%m-%d").date()
+                    d_away = (d_obj - today_d).days
+                    if 0 <= d_away <= 21:
+                        rows.append({"Symbol": s, "Date": item["date"], "Days_Left": d_away, "Event": item["name"], "Impact": item.get("impact", "ELEVATED")})
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return rows
+
+    with ThreadPoolExecutor(max_workers=min(6, len(syms))) as ex:
+        for res_rows in ex.map(_one, syms):
+            events.extend(res_rows)
+    events.sort(key=lambda x: x["Days_Left"])
+    return events[:8]
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1892,6 +1956,80 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 st.caption(f"Persistence Mode: {sync_badge}")
 
 
+def render_news_events_sidebar(open_syms: tuple[str, ...]) -> None:
+    """Left sidebar rail showing Major Macro Events, Corp Results & Stock Catalyst News."""
+    macro_info = assess_option_event_risk(cal_dte=45)
+    ev_win = macro_info.get("upcoming_events") or []
+    hols = macro_info.get("holidays_in_window") or []
+    corp_evs = cached_sidebar_corp_events(open_syms)
+    news_hits = cached_news_alerts(open_syms)
+
+    with st.sidebar:
+        render_html(
+            f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
+            f'<strong style="font-size:13.5px;color:var(--aq-text);">Live Events &amp; News Rail</strong>'
+            f'<span class="pill pill-n">{len(open_syms)} TOP SLOTS</span>'
+            f'</div>'
+        )
+
+        macro_rows = []
+        for ev in ev_win[:4]:
+            m_cls = "pill-r" if ev.get("impact") == "HIGH_BLOCK" else "pill-a"
+            macro_rows.append(
+                f'<div class="aq-watch-row" style="padding:7px 2px;">'
+                f'<div><strong style="font-size:11.5px;">{esc(ev["name"][:28])}</strong>'
+                f'<div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["date"])}</div></div>'
+                f'<span class="pill {m_cls}">{ev["days_away"]}d</span></div>'
+            )
+        if hols:
+            h0 = hols[0]
+            h_dt = str(h0.get("date", ""))
+            h_nm = str(h0.get("name", "Holiday"))[:24]
+            macro_rows.append(
+                f'<div class="aq-watch-row" style="padding:7px 2px;">'
+                f'<div><strong style="font-size:11.5px;">NSE Holiday: {esc(h_nm)}</strong>'
+                f'<div style="font-size:10.5px;color:var(--aq-muted);">{esc(h_dt)}</div></div>'
+                f'<span class="pill pill-n">CLOSED</span></div>'
+            )
+        macro_body = "".join(macro_rows) or '<div style="font-size:11.5px;color:var(--aq-muted);">No major macro shocks in 45D.</div>'
+        render_html(
+            f'<div class="aq-card" style="padding:12px 13px;margin-bottom:10px;">'
+            f'<div class="aq-card-hd" style="margin-bottom:8px;"><span>🏛️ Major Events (45D)</span><span class="pill pill-r">GUARD</span></div>'
+            f'{macro_body}</div>'
+        )
+
+        corp_rows = "".join(
+            f'<div class="aq-watch-row" style="padding:7px 2px;">'
+            f'<div><strong style="font-size:11.5px;">{esc(c["Symbol"])}</strong>'
+            f'<div style="font-size:10.5px;color:var(--aq-muted);">{esc(c["Event"][:28])}</div></div>'
+            f'<span class="pill {"pill-r" if c["Impact"]=="HIGH_BLOCK" else "pill-a"}">{c["Days_Left"]}d</span></div>'
+            for c in corp_evs[:5]
+        ) or '<div style="font-size:11.5px;color:var(--aq-muted);">No results / ex-dates in 21D.</div>'
+        render_html(
+            f'<div class="aq-card" style="padding:12px 13px;margin-bottom:10px;">'
+            f'<div class="aq-card-hd" style="margin-bottom:8px;"><span>📅 Stock Results (21D)</span><span class="pill pill-a">CAL</span></div>'
+            f'{corp_rows}</div>'
+        )
+
+        news_rows = []
+        for n in news_hits[:10]:
+            headline = n["Title"].rsplit(" - ", 1)[0][:66]
+            news_rows.append(
+                f'<div class="aq-watch-row" style="padding:8px 2px;display:block;">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">'
+                f'<strong style="font-size:11.5px;">{esc(n["Symbol"])}</strong>'
+                f'<span class="pill {esc(n["Severity"])}">{esc(n["Tag"])}</span></div>'
+                f'<a href="{esc(n["Link"])}" target="_blank" style="font-size:11px;color:var(--aq-muted);text-decoration:none;line-height:1.35;display:block;">{esc(headline)}</a>'
+                f'</div>'
+            )
+        news_body = "".join(news_rows) or '<div style="font-size:11.5px;color:var(--aq-muted);">No flagged catalyst headlines in last 7D.</div>'
+        render_html(
+            f'<div class="aq-card" style="padding:12px 13px;">'
+            f'<div class="aq-card-hd" style="margin-bottom:8px;"><span>📰 Holdings News (7D)</span><span class="pill pill-g">LIVE RSS</span></div>'
+            f'{news_body}</div>'
+        )
+
+
 def main() -> None:
     if not LEDGER_CSV.exists():
         st.error("paper_ledger.csv not found. Commit backtests/*.csv to GitHub first.")
@@ -1907,6 +2045,13 @@ def main() -> None:
 
     active_theme = st.session_state.get("aq_theme_pill") or "Obsidian Dark"
     t = inject_theme_css(active_theme)
+
+    try:
+        ldg_sb = pd.read_csv(LEDGER_CSV)
+        open_sb_syms = tuple(ldg_sb[ldg_sb["Status"] == "OPEN"]["Symbol"].astype(str).tolist())
+    except Exception:
+        open_sb_syms = ()
+    render_news_events_sidebar(open_sb_syms)
 
     c_brand, c_th, c_auto, c_rf, _ = st.columns([2.5, 4.3, 0.72, 0.88, 1.3], gap="small")
     with c_brand:
