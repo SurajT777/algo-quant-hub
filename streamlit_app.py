@@ -252,9 +252,9 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   }}
   {toolbar_rule}
   .block-container, [data-testid="stMainBlockContainer"] {{
-    max-width: 1580px !important;
-    width: 100% !important;
-    padding: 3.5rem 1.45rem 1.6rem !important;
+    max-width: 1840px !important;
+    width: 97% !important;
+    padding: 3.45rem 1.35rem 1.55rem !important;
     margin: 0 auto !important;
   }}
   [data-testid="stVerticalBlock"] {{
@@ -373,6 +373,8 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     padding: 2px 6px !important;
     border-radius: 6px !important;
     font-size: 11px !important;
+    white-space: nowrap !important;
+    display: inline-block !important;
   }}
   [data-testid="stCaptionContainer"],
   [data-testid="stCaptionContainer"] p {{
@@ -446,7 +448,7 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   }}
   [data-testid="stMarkdownContainer"] table.aq-tbl {{
     width: 100% !important; border-collapse: collapse !important; border: none !important;
-    font-size: 12.5px !important; font-variant-numeric: tabular-nums; color: {t['text']} !important;
+    font-size: 12px !important; font-variant-numeric: tabular-nums; color: {t['text']} !important;
     margin: 0 !important; background: transparent !important;
   }}
   [data-testid="stMarkdownContainer"] table.aq-tbl tr,
@@ -455,15 +457,19 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     border: none !important; background: transparent !important;
   }}
   [data-testid="stMarkdownContainer"] table.aq-tbl th {{
-    text-align: left !important; padding: 11px 10px !important; font-size: 11px !important; font-weight: 600 !important;
+    text-align: left !important; padding: 9px 7px !important; font-size: 10.5px !important; font-weight: 600 !important;
     color: {t['muted']} !important; text-transform: uppercase; letter-spacing: 0.04em;
     border: none !important; border-bottom: 1px solid {t['border']} !important;
     background: transparent !important; white-space: nowrap !important;
   }}
   [data-testid="stMarkdownContainer"] table.aq-tbl td {{
-    padding: 12px 10px !important; border: none !important;
+    padding: 10px 7px !important; border: none !important;
     border-bottom: 1px solid {t['row_border']} !important;
     background: transparent !important; white-space: nowrap !important; color: {t['text']} !important;
+  }}
+  [data-testid="stMarkdownContainer"] table.aq-tbl th.aq-wrap,
+  [data-testid="stMarkdownContainer"] table.aq-tbl td.aq-wrap {{
+    white-space: normal !important; min-width: 180px; max-width: 340px; line-height: 1.35;
   }}
   [data-testid="stMarkdownContainer"] table.aq-tbl tbody tr:last-child td {{ border-bottom: none !important; }}
   [data-testid="stMarkdownContainer"] table.aq-tbl tbody tr:hover td {{ background: {t['hover']} !important; }}
@@ -675,7 +681,7 @@ def _render_positions_table(holdings: list[dict], neutral_mode: bool = False) ->
             f'<td class="num {e_cls}">{sgn_pct(h["Dist_E200"])}</td>'
             f'<td><span class="pill {hp_cls}">{esc(h["Health"])}</span></td>'
             f'<td class="num">{inr(h["Value"])}</td>'
-            f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(h["Reason"])}</td>'
+            f'<td style="color:var(--aq-muted);font-size:11.5px;" class="aq-wrap">{esc(h["Reason"])}</td>'
             f'</tr>'
         )
     render_html(
@@ -683,7 +689,7 @@ def _render_positions_table(holdings: list[dict], neutral_mode: bool = False) ->
         f'<th>Symbol</th><th>Exch</th><th>Side</th><th>Prod</th><th class="num">Qty</th>'
         f'<th class="num">Avg Price</th><th class="num">LTP</th><th class="num">Day %</th>'
         f'<th class="num">Unrealized PnL</th><th class="num">vs EMA200</th>'
-        f'<th>Health</th><th class="num">Value</th><th>Selection Basis</th>'
+        f'<th>Health</th><th class="num">Value</th><th class="aq-wrap">Selection Basis</th>'
         f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
     )
 
@@ -774,13 +780,13 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
 
         if op["legs"]:
             l_rows = [
-                f'<tr><td><strong>{esc(lg["Leg"])}</strong></td><td><strong>{lg["Strike"]:,.0f} {esc(lg["Kind"])}</strong></td><td><span class="pill {"pill-r" if lg["Side"]=="SELL" else "pill-g"}">{esc(lg["Side"])}</span></td><td class="num">{lg["Qty"]}</td><td class="num">{inr(lg["Prem"])}</td><td class="num">{inr(lg["Value_INR"])}</td><td style="color:var(--aq-muted);">{esc(lg["Role"])}</td></tr>'
+                f'<tr><td><strong>{esc(lg["Leg"])}</strong></td><td><strong>{lg["Strike"]:,.0f} {esc(lg["Kind"])}</strong></td><td><span class="pill {"pill-r" if lg["Side"]=="SELL" else "pill-g"}">{esc(lg["Side"])}</span></td><td class="num">{lg["Qty"]}</td><td class="num">{inr(lg["Prem"])}</td><td class="num">{inr(lg["Value_INR"])}</td><td class="aq-wrap" style="color:var(--aq-muted);">{esc(lg["Role"])}</td></tr>'
                 for lg in op["legs"]
             ]
             render_html(
                 f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
                 f'<th>Suggested Option Leg (Signal)</th><th>Strike</th><th>Side</th><th class="num">Qty (1 Lot)</th>'
-                f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th>Hedge Role</th>'
+                f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th class="aq-wrap">Hedge Role</th>'
                 f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
             )
             if not is_client:
@@ -1149,13 +1155,13 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
             if not is_client:
                 st.caption("Share Client Link: `?view=client` (ya SEBI-neutral `?view=client&neutral=1`)")
 
-        col_watch, col_main = st.columns([1.0, 4.1], gap="small")
+        col_watch, col_main = st.columns([0.92, 4.35], gap="small")
         with col_watch:
             watch_rows_html = []
             if not sig_df.empty:
                 for _, sr in sig_df.head(12).iterrows():
                     s_sym = str(sr["Symbol"])
-                    s_ind = esc(sr["Industry"])[:20]
+                    s_ind = esc(sr["Industry"])[:24]
                     _, s_ltp, _, _, s_day = prices.get(s_sym, (as_of, float(sr["Close"]), float(sr["Close"]), 0.0, 0.0))
                     s_sig = str(sr["Signal"])
                     s_cls = "pos" if s_day >= 0 else "neg"
@@ -1405,7 +1411,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 opt_re = cached_opt_plan("NIFTY", 5)
                 ia_re = run_auto_immune_audit(holdings, nav, tot_stock, tot_idle, opt_plan=opt_re, uoa_rows=uoa_re)
                 ia_trs = "".join(
-                    f'<tr><td><strong>{esc(c["check"])}</strong></td><td><span class="pill {"pill-g" if c["ok"] else "pill-r"}">{"PASS" if c["ok"] else "WARN"}</span></td><td style="color:var(--aq-muted);font-size:11.5px;">{esc(c["detail"])}</td></tr>'
+                    f'<tr><td><strong>{esc(c["check"])}</strong></td><td><span class="pill {"pill-g" if c["ok"] else "pill-r"}">{"PASS" if c["ok"] else "WARN"}</span></td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(c["detail"])}</td></tr>'
                     for c in ia_re["checks"]
                 )
                 smc_trs = "".join(
@@ -1490,7 +1496,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No closed stock positions yet.</div>')
                 else:
                     htrs = [
-                        f'<tr><td><strong>{esc(t["Symbol"])}</strong></td><td>{esc(t["Industry"])}</td><td>{esc(str(t["Entry_Date"])[:10])}</td><td>{esc(str(t["Exit_Date"])[:10])}</td><td class="num">{int(t["Qty"])}</td><td class="num">{inr(float(t["Entry_Price"]))}</td><td class="num">{inr(float(t["Exit_Price"]))}</td><td class="num">{inr(float(t["Total_Charges_INR"]))}</td><td class="num"><span class="pill {"pill-g" if float(t["Realized_PnL_INR"])>=0 else "pill-r"}">{float(t["Realized_PnL_INR"]):+,.2f} ({sgn_pct(float(t["Net_Ret_Pct"]))})</span></td><td style="color:var(--aq-muted);font-size:11.5px;">{esc(t.get("Exit_Reason",""))}</td></tr>'
+                        f'<tr><td><strong>{esc(t["Symbol"])}</strong></td><td>{esc(t["Industry"])}</td><td>{esc(str(t["Entry_Date"])[:10])}</td><td>{esc(str(t["Exit_Date"])[:10])}</td><td class="num">{int(t["Qty"])}</td><td class="num">{inr(float(t["Entry_Price"]))}</td><td class="num">{inr(float(t["Exit_Price"]))}</td><td class="num">{inr(float(t["Total_Charges_INR"]))}</td><td class="num"><span class="pill {"pill-g" if float(t["Realized_PnL_INR"])>=0 else "pill-r"}">{float(t["Realized_PnL_INR"]):+,.2f} ({sgn_pct(float(t["Net_Ret_Pct"]))})</span></td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(t.get("Exit_Reason",""))}</td></tr>'
                         for _, t in hist_df.iterrows()
                     ]
                     render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Symbol</th><th>Industry</th><th>Entry</th><th>Exit</th><th class="num">Qty</th><th class="num">Entry ₹</th><th class="num">Exit ₹</th><th class="num">Charges</th><th class="num">Realized PnL</th><th>Exit Reason</th></tr></thead><tbody>{"".join(htrs)}</tbody></table></div>')
@@ -1519,7 +1525,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
             if opt_ledger_df.empty:
                 render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No active Option positions logged in <code>option_paper_ledger.csv</code> yet. Go to <strong>Portfolio → Options (0% Naked)</strong> to view this week\'s hedged setup.</div>')
             else:
-                render_html('<div class="aq-card" style="margin-top:8px;">' + opt_ledger_df.to_html(index=False, classes="aq-tbl") + '</div>')
+                render_html('<div class="aq-tbl-wrap" style="margin-top:8px;">' + opt_ledger_df.to_html(index=False, classes="aq-tbl") + '</div>')
 
     # ==================== TAB 3: ORDERS ====================
     elif p_idx == 3:
@@ -1528,7 +1534,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No stock orders logged yet.</div>')
             else:
                 otrs = [
-                    f'<tr><td style="color:var(--aq-muted);">{esc(o["Order_ID"])}</td><td>{esc(o["Timestamp_IST"])}</td><td><span class="pill {"pill-g" if str(o["Side"])=="BUY" else "pill-r"}">{esc(o["Side"])}</span></td><td><strong>{esc(o["Symbol"])}</strong></td><td class="num">{int(o["Qty"])}</td><td class="num">{inr(float(o["Price_INR"]))}</td><td class="num">{inr(float(o["Gross_INR"]))}</td><td class="num">{inr(float(o["CNC_Charges_INR"]))}</td><td class="num"><strong>{inr(float(o["Net_INR"]))}</strong></td><td><span class="pill pill-g">{esc(o["Status"])}</span></td><td style="color:var(--aq-muted);font-size:11.5px;">{esc(o["Reason"])}</td></tr>'
+                    f'<tr><td style="color:var(--aq-muted);">{esc(o["Order_ID"])}</td><td>{esc(o["Timestamp_IST"])}</td><td><span class="pill {"pill-g" if str(o["Side"])=="BUY" else "pill-r"}">{esc(o["Side"])}</span></td><td><strong>{esc(o["Symbol"])}</strong></td><td class="num">{int(o["Qty"])}</td><td class="num">{inr(float(o["Price_INR"]))}</td><td class="num">{inr(float(o["Gross_INR"]))}</td><td class="num">{inr(float(o["CNC_Charges_INR"]))}</td><td class="num"><strong>{inr(float(o["Net_INR"]))}</strong></td><td><span class="pill pill-g">{esc(o["Status"])}</span></td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(o["Reason"])}</td></tr>'
                     for _, o in ob_df.iloc[::-1].iterrows()
                 ]
                 render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th></tr></thead><tbody>{"".join(otrs)}</tbody></table></div>')
