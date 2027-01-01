@@ -1,0 +1,68 @@
+[
+  {
+    "id": "client-abcd",
+    "name": "Client ABCD",
+    "mode": "Fresh Live FPI 150 Top-8 (Today)",
+    "cash_capital_inr": 100000.0,
+    "net_invested_inr": 100000.0,
+    "twrr_locked_factor": 1.0,
+    "last_cf_nav_inr": 100000.0,
+    "cashflows": [
+      {
+        "date": "2027-01-01",
+        "type": "INIT",
+        "amount_inr": 100000.0
+      }
+    ],
+    "opt_capital_inr": 0.0,
+    "unallocated_cash_inr": 22602.04,
+    "charges_inr": 114.86,
+    "as_of": "2027-01-01",
+    "saved_ist": "2027-01-01 10:29 IST",
+    "telegram_alerts": true,
+    "holdings": [
+      {
+        "Symbol": "COFORGE",
+        "Industry": "Information Technology",
+        "Qty": 5,
+        "Entry_Price": 2278.0
+      },
+      {
+        "Symbol": "SONACOMS",
+        "Industry": "Automobile and Auto Components",
+        "Qty": 12,
+        "Entry_Price": 1024.8
+      },
+      {
+        "Symbol": "LAURUSLABS",
+        "Industry": "Healthcare",
+        "Qty": 4,
+        "Entry_Price": 2654.3
+      },
+      {
+        "Symbol": "ETERNAL",
+        "Industry": "Consumer Services",
+        "Qty": 29,
+        "Entry_Price": 416.55
+      },
+      {
+        "Symbol": "PERSISTENT",
+        "Industry": "Information Technology",
+        "Qty": 1,
+        "Entry_Price": 6250.0
+      },
+      {
+        "Symbol": "LENSKART",
+        "Industry": "Consumer Services",
+        "Qty": 17,
+        "Entry_Price": 718.75
+      },
+      {
+        "Symbol": "KOTAKBANK",
+        "Industry": "Financial Services",
+        "Qty": 24,
+        "Entry_Price": 517.9
+      }
+    ]
+  }
+]
