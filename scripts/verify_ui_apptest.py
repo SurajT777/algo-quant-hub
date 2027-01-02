@@ -120,11 +120,15 @@ def run_apptest_walkthrough() -> None:
         target = _find_opt(at, "aq_opt_sub_pill", sub_pre)
         _pick_group(at, "aq_opt_sub_pill", target, f"Options -> {sub_pre}")
 
-    # Remaining primary tabs incl. Quant CIO
+    # Remaining primary tabs incl. Options sub-views in Positions/Orders & Quant CIO
     for p_pre in ("Positions", "Orders", "Money", "📊 Quant CIO"):
         p_val = _find_opt(at, "aq_primary_pill", p_pre)
         _pick_group(at, "aq_primary_pill", p_val, f"Tab {p_pre}")
-        if p_pre.startswith("📊"):
+        if p_pre == "Positions":
+            _pick_group(at, "aq_pos_pill", "Options (Hedged)", "Positions -> Options")
+        elif p_pre == "Orders":
+            _pick_group(at, "aq_ord_pill", _find_opt(at, "aq_ord_pill", "Options Orders"), "Orders -> Options")
+        elif p_pre.startswith("📊"):
             at.chat_input(key="jarvis_chat_in").set_value("Give portfolio summary, STCG tax lots and NIFTY hedge odds").run()
             _assert_clean(at, "Quant CIO Chat Query")
 

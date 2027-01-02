@@ -2461,10 +2461,34 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         if pos_mode == "Stocks (Cash)":
             _render_positions_table(holdings, neutral_mode=is_neutral)
         else:
-            if opt_ledger_df.empty:
-                render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No active Option positions logged in <code>option_paper_ledger.csv</code> yet. Go to <strong>Portfolio → Options (0% Naked)</strong> to view this week\'s hedged setup.</div>')
+            eval_p_opt = evaluate_open_option_positions(auto_close=False)
+            open_p_rows = eval_p_opt.get("open_rows") or []
+            if open_p_rows:
+                m_trs_p = "".join(
+                    f'<tr><td><strong>{esc(m["Trade_ID"])}</strong></td><td><strong>{esc(m["Underlying"])}</strong></td><td>{esc(m["Strategy"])}</td><td>{esc(m["Expiry"])}</td><td class="num">{m["Spot_Now"]:,.1f}</td><td class="num">{inr(m["Credit_INR"])}</td><td class="num neg">{inr(m["SL_Trigger_INR"])}</td><td class="num"><span class="pill {"pill-g" if m["Live_Net_MTM"]>=0 else "pill-r"}">{m["Live_Net_MTM"]:+,.2f}</span></td><td class="num">{inr(m["Margin_INR"])}</td></tr>'
+                    for m in open_p_rows
+                )
+                render_html('<div class="aq-tbl-wrap" style="margin-top:8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>Active Hedged Option Positions (0% Naked)</span><span class="pill pill-g">LIVE MTM</span></div><table class="aq-tbl"><thead><tr><th>Trade ID</th><th>Symbol</th><th>Strategy</th><th>Expiry</th><th class="num">Spot</th><th class="num">Credit ₹</th><th class="num">SL Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th></tr></thead><tbody>' + m_trs_p + '</tbody></table></div>')
             else:
-                render_html('<div class="aq-tbl-wrap" style="margin-top:8px;">' + opt_ledger_df.to_html(index=False, classes="aq-tbl") + '</div>')
+                op_now = cached_opt_plan("NIFTY", 5)
+                legs_p_s = " | ".join(f"{l['Side']} {int(l['Strike'])}{l['Kind']}" for l in op_now.get("legs", [])) or "--"
+                render_html(
+                    f'<div class="aq-card" style="margin-top:8px;border-left:4px solid var(--aq-accent);">'
+                    f'<div class="aq-card-hd"><span>🛡️ Option Positions — Abhi 0 Active Trades (Weekly Setup Ready)</span><span class="pill pill-n">0% NAKED</span></div>'
+                    f'<div style="font-size:12.5px;color:var(--aq-muted);line-height:1.65;">'
+                    f'<strong>{esc(op_now["strategy"])}</strong> (Expiry {esc(op_now.get("chain_expiry", "--"))}) · Legs: <strong style="color:var(--aq-text);">{esc(legs_p_s)}</strong><br>'
+                    f'Est. Credit: <strong class="pos">+{inr(op_now["net_credit_inr"])}</strong> · Hard Max Loss Cap: <strong class="neg">-{inr(op_now["max_loss_inr"])}</strong> · Risk:Reward <strong>1 : {op_now.get("risk_reward_ratio", "--")}</strong>'
+                    f'</div></div>'
+                )
+                if (not is_client) and op_now.get("legs"):
+                    if st.button("🚀 Log 1-Lot NIFTY Hedged Paper Trade NOW", key="btn_pos_opt_exec", use_container_width=False):
+                        rx = execute_option_paper_trade(op_now, opt_pool_inr=pools["options_hedged_inr"])
+                        if rx.get("ok"):
+                            st.cache_data.clear()
+                            st.success(f"Logged {rx['trade_id']} ({rx['sync']['status']})!")
+                            st.rerun()
+                        else:
+                            st.warning(rx.get("msg"))
 
     # ==================== TAB 3: ORDERS ====================
     elif p_idx == 3:
@@ -2479,7 +2503,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th></tr></thead><tbody>{"".join(otrs)}</tbody></table></div>')
         else:
             if opt_ledger_df.empty:
-                render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">No Option orders logged yet in <code>option_paper_ledger.csv</code>. Go to <strong>Portfolio → Options (0% Naked)</strong> and click <strong>Log 1-Lot Hedged Paper Trade</strong>.</div>')
+                render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">Abhi <code>option_paper_ledger.csv</code> mein koi Option trade execute nahi hui hai. <strong>Portfolio → Options (0% Naked)</strong> ya <strong>Positions → Options (Hedged)</strong> mein 1-click <strong>🚀 Execute 1-Lot Hedged Paper Trade NOW</strong> dabakar shuru karein (ya NSE market hours mein Cloud Guardian auto edge ≥ 55% par trade lega).</div>')
             else:
                 render_html('<div class="aq-tbl-wrap" style="margin-top:8px;">' + opt_ledger_df.iloc[::-1].to_html(index=False, classes="aq-tbl") + '</div>')
 

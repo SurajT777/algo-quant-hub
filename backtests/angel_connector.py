@@ -280,8 +280,22 @@ def get_compact_scrip_cache(force: bool = False) -> dict:
     with _SCRIP_LOCK:
         if not force and _MEM_SCRIP_CACHE and _MEM_SCRIP_CACHE.get("date") == today_str:
             return _MEM_SCRIP_CACHE
-        req = urllib.request.Request(SCRIP_MASTER_URL, headers={"User-Agent": "Mozilla/5.0"})
-        raw = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "ignore"))
+        try:
+            req = urllib.request.Request(
+                SCRIP_MASTER_URL,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "application/json,*/*"},
+            )
+            raw = json.loads(urllib.request.urlopen(req, timeout=22).read().decode("utf-8", "ignore"))
+        except Exception:
+            if SCRIP_CACHE_PATH.exists():
+                try:
+                    stale = json.loads(SCRIP_CACHE_PATH.read_text(encoding="utf-8"))
+                    if stale.get("eq") or stale.get("opts"):
+                        _MEM_SCRIP_CACHE = stale
+                        return stale
+                except Exception:
+                    pass
+            return {"date": today_str, "eq": {}, "opts": {}}
         eq_map: dict[str, dict] = {}
         opts_map: dict[str, list[dict]] = {}
 
@@ -625,7 +639,10 @@ def prepare_angel_cnc_orders(
     live_confirm: bool = False,
 ) -> dict:
     """Build Angel One CNC order tickets (`DRY_RUN` default; live ONLY on triple lock)."""
-    cache = get_compact_scrip_cache()
+    try:
+        cache = get_compact_scrip_cache()
+    except Exception:
+        cache = {"eq": {}, "opts": {}}
     eq_map = cache.get("eq", {})
     tickets = []
     for item in basket:
@@ -704,7 +721,10 @@ def prepare_angel_option_orders(
     sym_u = str(plan.get("symbol", "NIFTY")).upper()
     exch, name = _OPT_UNDERLYING_MAP.get(sym_u, ("NFO", sym_u))
     exp_iso = str(plan.get("chain_expiry") or "")[:10]
-    cache = get_compact_scrip_cache()
+    try:
+        cache = get_compact_scrip_cache()
+    except Exception:
+        cache = {"eq": {}, "opts": {}}
     contracts = cache.get("opts", {}).get(f"{exch}:{name}", [])
 
     # Sort protective BUY hedge legs BEFORE SELL credit legs!
