@@ -7,4 +7,5 @@ backtests/.rebalance_lock.json
 backtests/.fyers_quota_state.json
 backtests/.angel_jwt_cache.json
 backtests/.angel_scrip_cache.json
+backtests/daily_news_log.json
 logs/

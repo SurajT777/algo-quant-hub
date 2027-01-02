@@ -107,6 +107,8 @@ def run_apptest_walkthrough() -> None:
             _assert_clean(at, "Client Basket Fresh Live Mode")
             at.selectbox(key="sel_cli_src").set_value("Custom Client Stocks (Other Broker / Own List)").run()
             _assert_clean(at, "Client Basket Custom Stocks Mode")
+            _pick_group(at, "aq_cli_sub", _find_opt(at, "aq_cli_sub", "2."), "Client -> Manual Manager")
+            _pick_group(at, "aq_cli_sub", _find_opt(at, "aq_cli_sub", "3."), "Client -> All Clients & 5Y Proof")
 
     # Portfolio -> Options (0% Naked) -> Standard + Tail-Hedge + Open + Rules
     _pick_group(at, "aq_asset_pill", "Options (0% Naked)", "Portfolio -> Options")

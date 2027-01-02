@@ -43,6 +43,7 @@ from backtests.apex_fusion import (
 from backtests.cloud_state import get_runtime_secrets, is_github_sync_configured, save_repo_file
 from backtests.institutional_suite import (
     analyze_portfolio_tax_lots,
+    apply_manual_client_trade,
     build_client_audit_html,
     build_client_basket_report_html,
     build_multi_client_split_tickets,
@@ -53,6 +54,7 @@ from backtests.institutional_suite import (
     compute_liquid_cash_overlay,
     compute_live_risk_scorecard,
     compute_macro_tail_hedge,
+    create_manual_client,
     delete_client_basket_record,
     evaluate_all_clients_and_diffs,
     evaluate_midmonth_stock_alerts,
@@ -62,6 +64,7 @@ from backtests.institutional_suite import (
     format_clients_update_telegram,
     get_capital_basket_rules,
     load_client_baskets,
+    load_daily_news_log,
     load_stress_benchmarks,
     record_client_cashflow,
     save_client_basket_record,
@@ -856,8 +859,8 @@ def cached_fresh_fpi_scan() -> tuple[pd.DataFrame, dict]:
     return refresh_fpi150_live_signals(use_live_yf=True, write_csv=False)
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def cached_market_wire_tape(_v: int = 2) -> list[dict]:
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_market_wire_tape(_v: int = 3) -> list[dict]:
     return fetch_market_wire_news(limit=18)
 
 
@@ -1363,16 +1366,17 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         f'</div>'
     )
 
-    wire_items = cached_market_wire_tape(2)
+    wire_items = cached_market_wire_tape(3)
     if wire_items:
         t_items_list = []
         for w in wire_items:
             imp_str = esc(w.get("Impact") or "MARKET WIRE · Watch")
+            pub_s = esc(w.get("Pub_IST") or "")
             t_items_list.append(
                 f'<a href="{esc(w["Link"])}" target="_blank" class="aq-tape-item">'
                 f'<span class="pill {esc(w["Severity"])}">{esc(w["Tag"])}</span>'
                 f'<span class="aq-tape-imp">{imp_str}</span>'
-                f'<span class="aq-tape-src">[{esc(w["Source"])}]</span>'
+                f'<span class="aq-tape-src">{pub_s} · [{esc(w["Source"])}]</span>'
                 f'<span>{esc(w["Title"])}</span></a>'
             )
         t_items_html = "".join(t_items_list)
@@ -1382,6 +1386,58 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
             f'<div class="aq-tape-viewport"><div class="aq-tape-track">{t_items_html}{t_items_html}</div></div>'
             f'</div>'
         )
+        if not is_client:
+            n_log = load_daily_news_log()
+            all_day_news = n_log.get("items") or wire_items
+            upd_t = n_log.get("updated_ist") or ist_now().strftime("%H:%M IST")
+            with st.expander(f"📰 Aaj Ki Full News Log ({len(all_day_news)} Unique Headlines · Updated {upd_t})", expanded=False):
+                nl1, nl2, nl3 = st.columns([1.8, 1.0, 1.0], gap="small")
+                with nl1:
+                    nl_flt = st.selectbox("Filter Sentiment", ["All Headlines", "Negative / Risk Only", "Positive / Bullish Only", "Neutral / Watch"], key="sel_news_log_flt")
+                with nl2:
+                    st.write("")
+                    if st.button("🔄 Fetch Fresh News Now", key="btn_force_news_now", use_container_width=True):
+                        cached_market_wire_tape.clear()
+                        st.rerun()
+                with nl3:
+                    st.write("")
+                    news_csv = pd.DataFrame([
+                        {"Time_IST": x.get("Pub_IST", ""), "Sentiment": x.get("Tag", ""), "Impact": x.get("Impact", ""), "Source": x.get("Source", ""), "Headline": x.get("Title", ""), "Link": x.get("Link", "")}
+                        for x in all_day_news
+                    ]).to_csv(index=False) if all_day_news else "Time_IST,Headline\n"
+                    st.download_button("📄 Export Log (.csv)", data=news_csv.encode("utf-8"), file_name=f"News_Log_{as_of}.csv", mime="text/csv", use_container_width=True, key="btn_dl_news_csv")
+
+                filt_news = []
+                for item in all_day_news:
+                    tg = str(item.get("Tag", ""))
+                    if nl_flt.startswith("Negative") and "NEGATIVE" not in tg and "MIXED" not in tg:
+                        continue
+                    if nl_flt.startswith("Positive") and "POSITIVE" not in tg:
+                        continue
+                    if nl_flt.startswith("Neutral") and "NEUTRAL" not in tg:
+                        continue
+                    filt_news.append(item)
+
+                nl_trs = []
+                for item in filt_news[:60]:
+                    p_t = esc(item.get("Pub_IST") or item.get("Logged_IST") or "--")
+                    tg_s = esc(item.get("Tag") or "● NEUTRAL")
+                    sev_s = esc(item.get("Severity") or "pill-n")
+                    imp_s = esc(item.get("Impact") or "MARKET WIRE")
+                    src_s = esc(item.get("Source") or "--")
+                    ttl_s = esc(item.get("Title") or "")
+                    lnk_s = esc(item.get("Link") or "#")
+                    nl_trs.append(
+                        f'<tr><td style="color:var(--aq-muted);font-size:11.5px;">{p_t}</td>'
+                        f'<td><span class="pill {sev_s}">{tg_s}</span></td>'
+                        f'<td style="font-size:11.5px;"><strong>{imp_s}</strong></td>'
+                        f'<td style="color:var(--aq-muted);font-size:11.5px;">{src_s}</td>'
+                        f'<td class="aq-wrap"><a href="{lnk_s}" target="_blank" style="color:var(--aq-text);font-weight:700;text-decoration:none;">{ttl_s}</a></td></tr>'
+                    )
+                nl_body = "".join(nl_trs) or '<tr><td colspan="5" style="text-align:center;color:var(--aq-muted);">No matching headlines in this filter today.</td></tr>'
+                render_html(
+                    f'<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr><th>Time (IST)</th><th>Sentiment</th><th>Market / Stock Impact</th><th>Source</th><th class="aq-wrap">Headline (Deduplicated Today)</th></tr></thead><tbody>{nl_body}</tbody></table></div>'
+                )
 
     if (not in_options_only) and nxt_m and int(nxt_m.get("days_away", 99)) <= 7:
         render_html(f'<div class="aq-alert"><span>🛡️ <strong>Macro / Union Budget Event Shield Active:</strong> {esc(nxt_m["name"])} ({esc(nxt_m["date"])}, {nxt_m["days_away"]}d away) — Options Desk pauses/reduces short risk; see <strong>Mid-Month Guard</strong> for Beta-adjusted NIFTY Put-Spread hedge sizing.</span><span class="pill pill-r">{esc(nxt_m.get("impact", "EVENT"))}</span></div>')
@@ -1790,350 +1846,467 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     '</div>'
                 )
             elif s_lbl == "Client Basket & Stress Test":
-                render_html(
-                    '<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-accent);">'
-                    '<div class="aq-card-hd"><span>💼 Client Basket Builder (Generate Live Anytime — Mid-Month Onboarding or Exact Replication)</span><span class="pill pill-g">LIVE PRICES + BROKER FEES</span></div>'
-                    '<div style="font-size:12px;color:var(--aq-muted);">Kisi bhi client ke liye kisi bhi din (chahe mahine ke beech mein) naya NSE Cash Top-8 basket banayein — exact share quantities, brokerage/STT aur optional Hedged Option lots ke saath PDF/CSV download karein.</div>'
-                    '</div>'
-                )
-                cb1, cb2, cb3, cb4 = st.columns([1.3, 1.6, 1.15, 1.15], gap="small")
-                with cb1:
-                    client_label = st.text_input("Client Name / Reference", value="New Client Proposal", key="inp_cli_name")
-                with cb2:
-                    basket_src = st.selectbox(
-                        "Basket Selection Mode",
-                        ["Replicate Active Model Top-8", "Fresh Live FPI 150 Top-8 (Today)", "Custom Client Stocks (Other Broker / Own List)"],
-                        index=0,
-                        key="sel_cli_src",
-                    )
-                with cb3:
-                    client_cash = st.number_input("Cash Basket Capital ₹", min_value=100000.0, max_value=100000000.0, step=100000.0, value=1000000.0, key="inp_sizer_cash")
-                with cb4:
-                    client_opt = st.number_input("Optional Hedged Options Pool ₹", min_value=0.0, max_value=100000000.0, step=200000.0, value=float(client_cash * 2.0), key="inp_sizer_opt")
-
-                basket_picks = holdings
-                if basket_src.startswith("Custom"):
-                    raw_cust = st.text_input(
-                        "Enter Client NSE Symbols (comma-separated, up to 15 stocks — e.g. other broker call/holdings)",
-                        value="RELIANCE, HDFCBANK, TCS, INFY, SUNPHARMA, TRENT",
-                        key="inp_cli_custom_syms",
-                    )
-                    cust_list = list(dict.fromkeys(s.strip().upper().replace(".NS", "") for s in raw_cust.split(",") if s.strip()))[:15]
-                    st.session_state["aq_custom_watch"] = cust_list
-                    if cust_list:
-                        cust_px = cached_custom_stock_quotes(tuple(cust_list))
-                        cust_picks = []
-                        for s_c in cust_list:
-                            c_ltp, c_ind = cust_px.get(s_c, (0.0, "Custom NSE"))
-                            if c_ltp > 0:
-                                cust_picks.append({"Symbol": s_c, "Industry": c_ind, "LTP": c_ltp, "Reason": "Custom Client Call / Other Broker Stock (Outside FPI 150 Model)"})
-                        if cust_picks:
-                            basket_picks = cust_picks
-                    render_html('<div class="aq-alert"><span><strong>Custom Client Mode:</strong> Hamara FPI 150 Model Portfolio untouched rahega; is custom basket ke stocks ki <strong>live news/results ab Left Sidebar mein</strong> automatically dikhengi (backtest return is custom basket par alag hoga).</span><span class="pill pill-a">ISOLATED CUSTOM BASKET</span></div>')
-                elif basket_src.startswith("Fresh"):
-                    with st.spinner("Scanning live NIFTY INDIA FPI 150 rankings for fresh client basket..."):
-                        fresh_sig, fresh_info = cached_fresh_fpi_scan()
-                    buys_sig = fresh_sig[fresh_sig["Signal"].astype(str).str.startswith("BUY")].head(8) if not fresh_sig.empty else pd.DataFrame()
-                    if not buys_sig.empty:
-                        fresh_picks = []
-                        for _, sr in buys_sig.iterrows():
-                            sym_s = str(sr["Symbol"]).upper()
-                            _, s_px, _, _, _ = prices.get(sym_s, (as_of, float(sr["Close"]), float(sr["Close"]), 0.0, 0.0))
-                            sc_v = sr.get("RiskAdj_Score", "--")
-                            fresh_picks.append({
-                                "Symbol": sym_s,
-                                "Industry": str(sr.get("Industry", "")),
-                                "LTP": s_px if (s_px and s_px > 0) else float(sr["Close"]),
-                                "Reason": f"Live FPI 150 ({fresh_info.get('as_of', as_of)}) | Score {sc_v} | {sr.get('Industry', '')}",
-                            })
-                        basket_picks = fresh_picks
-
-                sim_opt = cached_opt_plan("NIFTY", 5)
-                sim = simulate_client_capital(client_cash, basket_picks, client_opt, sim_opt)
-                cap_rules = get_capital_basket_rules(client_cash, len(sim["rows"]))
-                sz_trs = "".join(
-                    f'<tr><td><strong>{esc(r["Symbol"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(r.get("Industry", ""))}</div></td>'
-                    f'<td class="num">{inr(r["LTP"])}</td><td class="num"><strong>{r["Qty"]}</strong></td>'
-                    f'<td class="num">{inr(r["Deployed_INR"])}</td><td class="num">{inr(r["Est_Charges_INR"])}</td>'
-                    f'<td class="num">{inr(r["Idle_INR"])}</td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(r.get("Basis", ""))}</td></tr>'
-                    for r in sim["rows"]
-                )
-                render_html(
-                    f'<div class="aq-card" style="margin:6px 0 8px;border-left:3px solid var(--aq-green);">'
-                    f'<div class="aq-card-hd"><span>📏 Portfolio Sizing Rulebook ({esc(cap_rules["tier"])})</span><span class="pill {cap_rules["severity"]}">{esc(cap_rules["status"])}</span></div>'
-                    f'<div style="font-size:12px;color:var(--aq-muted);">{esc(cap_rules["advice"])} &nbsp;|&nbsp; <strong style="color:var(--aq-text);">1L=4–6 · 2L=8 · 5L–10L=8–10 · 25L=10–12 · 50L–1Cr=12–15 Max</strong></div>'
-                    f'</div>'
-                    f'<div class="aq-kpi-grid" style="margin-top:6px;">'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Simulated Cash Deployment</div><div class="aq-kpi-val">{inr(sim["deployed_inr"])}</div><div class="aq-kpi-sub pos">{sim["deploy_pct"]}% deployed · Fee {inr(sim["charges_inr"])}</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Cash + LiquidBees Yield</div><div class="aq-kpi-val">{inr(sim["idle_inr"])}</div><div class="aq-kpi-sub pos">Est. +{inr(sim["liquid_yr_inr"])}/yr @ 6.5%</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled NIFTY Option Lots</div><div class="aq-kpi-val">{sim["opt_lots"]} Lots</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Margin {inr(sim["opt_margin_used_inr"])} · {esc(sim["opt_strategy"])}</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled Weekly Hedged Credit</div><div class="aq-kpi-val pos">{inr(sim["opt_weekly_credit_inr"])}</div><div class="aq-kpi-sub neg">Hard Max Loss {inr(sim["opt_max_loss_inr"])}</div></div>'
-                    f'</div>'
-                    '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr><th>Basket Stock</th><th class="num">LTP</th><th class="num">Buy Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th><th class="aq-wrap">Selection Basis</th></tr></thead>'
-                    f'<tbody>{sz_trs}</tbody></table></div>'
-                )
-                with st.expander("🎯 Client Call Levels (Buy / SL / 2R–3R Target) & Mid-Month Averaging / Buy-on-Dip Simulator", expanded=False):
-                    call_syms = [r["Symbol"] for r in sim["rows"]]
-                    av1, av2, av3 = st.columns([1.4, 1.0, 1.2], gap="small")
-                    with av1:
-                        avg_sym = st.selectbox("Select Stock to Test Dip / Average", call_syms or ["NIFTY"], key="sel_avg_sym")
-                    with av2:
-                        avg_dip = st.number_input("Dip / Call Drop %", min_value=-35.0, max_value=15.0, step=1.0, value=-8.0, key="inp_avg_dip")
-                    with av3:
-                        avg_tranche = st.number_input("Add Capital (% of Slot)", min_value=25.0, max_value=200.0, step=25.0, value=100.0, key="inp_avg_tr")
-                    rows_k = tuple((str(r["Symbol"]), int(r["Qty"]), float(r["LTP"])) for r in sim["rows"])
-                    c_res = cached_calls_and_average(
-                        rows_k,
-                        float(client_cash),
-                        str(avg_sym),
-                        float(avg_dip),
-                        float(avg_tranche),
-                        float(cap_rules["max_stock_wt_pct"]),
-                    )
-                    av = c_res.get("avg_sim")
-                    if av:
-                        render_html(
-                            f'<div class="aq-card" style="margin:6px 0 10px;border-left:3px solid var(--aq-amber);">'
-                            f'<div class="aq-card-hd"><span>⚖️ Average / Buy-on-Dip Simulation ({esc(av["Symbol"])} at {avg_dip:+.0f}% Drop · ₹{av["Dip_Px"]:,.2f})</span>'
-                            f'<span class="pill {av["Severity"]}">{esc(av["Verdict"])}</span></div>'
-                            f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;margin-bottom:6px;">'
-                            f'<span class="aq-chip">Qty: <strong>{av["Base_Qty"]} + {av["Add_Qty"]} = {av["Tot_Qty"]} sh</strong></span>'
-                            f'<span class="aq-chip">Weighted Avg: <strong>₹{av["Entry0"]:,.2f} &rarr; ₹{av["New_Avg"]:,.2f}</strong> (+{av["Breakeven_Bounce_Pct"]}% bounce needed)</span>'
-                            f'<span class="aq-chip">Stock Wt: <strong>{av["Old_Wt_Pct"]}% &rarr; {av["New_Wt_Pct"]}%</strong> (Tier Max {cap_rules["max_stock_wt_pct"]:.0f}%)</span>'
-                            f'<span class="aq-chip">Max Loss at SL ₹{av["SL"]:,.2f}: <strong class="neg">-{inr(av["New_Loss_At_SL_INR"])}</strong></span>'
-                            f'</div><div style="font-size:11.8px;color:var(--aq-muted);">{esc(av["Why"])}</div></div>'
-                        )
-                    c_trs = "".join(
-                        f'<tr><td><strong>{esc(cl["Symbol"])}</strong></td><td class="num">{cl["Qty"]} ({cl["Wt_Pct"]}%)</td>'
-                        f'<td class="num">{inr(cl["Entry"])}</td><td class="num neg"><strong>{inr(cl["SL"])}</strong> ({cl["Risk_Pct"]}%)</td>'
-                        f'<td class="num pos">{inr(cl["T1_2R"])}</td><td class="num pos">{inr(cl["T2_3R"])}</td>'
-                        f'<td class="num neg">-{inr(cl["Max_Port_Loss_INR"])}</td>'
-                        f'<td><span class="pill {cl["Rule_Sev"]}">{esc(cl["Avg_Rule"])}</span></td></tr>'
-                        for cl in c_res.get("calls", [])
-                    )
-                    render_html(
-                        '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
-                        '<th>Stock</th><th class="num">Qty (Wt%)</th><th class="num">Entry / CMP</th>'
-                        '<th class="num">ATR Hard SL</th><th class="num">Target 1 (2R)</th><th class="num">Target 2 (3R)</th>'
-                        '<th class="num">SL Port Risk ₹</th><th>Dip / Avg Guardrail</th>'
-                        f'</tr></thead><tbody>{c_trs}</tbody></table></div>'
-                    )
-                sc_cli = compute_live_risk_scorecard(nav_df, hist_df)
-                cli_html = build_client_basket_report_html(
-                    client_name=client_label,
-                    basket_mode=basket_src,
-                    as_of=as_of,
-                    sim=sim,
-                    nifty_now=nifty_now,
-                    regime=regime,
-                    scorecard=sc_cli,
-                )
-                cli_csv = pd.DataFrame([
-                    {"Exchange": "NSE", "Symbol": r["Symbol"], "Side": "BUY", "Qty": r["Qty"], "OrderType": "CNC", "Est_LTP": r["LTP"], "Est_Value_INR": r["Deployed_INR"], "Est_Fees_INR": r["Est_Charges_INR"]}
-                    for r in sim["rows"]
-                ]).to_csv(index=False)
-                dl1, dl2 = st.columns(2, gap="small")
-                with dl1:
-                    st.download_button(
-                        "📄 Download Client Basket Proposal (.html/PDF)",
-                        data=cli_html.encode("utf-8"),
-                        file_name=f"Client_Basket_{as_of}.html",
-                        mime="text/html",
-                        use_container_width=True,
-                        key="btn_dl_cli_prop",
-                    )
-                with dl2:
-                    st.download_button(
-                        "📊 Download Broker Execution Basket (.csv)",
-                        data=cli_csv.encode("utf-8"),
-                        file_name=f"Client_Basket_Orders_{as_of}.csv",
-                        mime="text/csv",
-                        use_container_width=True,
-                        key="btn_dl_cli_csv",
-                    )
-
-                if not is_client:
-                    sv1, sv2 = st.columns([2.0, 1.5], gap="small")
-                    with sv1:
-                        cli_tg_flag = st.checkbox("Include this client in automated Telegram Rebalance & Shock alerts", value=True, key="chk_cli_tg")
-                    with sv2:
-                        if st.button("💾 Save Client to Multi-Client Roster", key="btn_save_cli_roster", use_container_width=True):
-                            res_sv = save_client_basket_record(
-                                client_name=client_label,
-                                mode=basket_src,
-                                cash_capital_inr=client_cash,
-                                opt_capital_inr=client_opt,
-                                sim_result=sim,
-                                as_of=as_of,
-                                telegram_alerts=cli_tg_flag,
-                                sync_github=True,
-                            )
-                            if res_sv.get("ok"):
-                                st.success(f"Saved {client_label} ({res_sv['count']} clients in roster | {res_sv['sync'].get('status', 'LOCAL')})")
-                            else:
-                                st.warning(res_sv.get("msg"))
-
+                cli_sub_opts = [
+                    "1. Pitch & Proposal Simulator",
+                    "2. Manual Client Portfolio (Buy / Sell / Cash)",
+                    "3. All Clients Roster, Split & 5Y Proof",
+                ]
+                cli_mode = pill_selector("ClientMode", cli_sub_opts, key="aq_cli_sub", default_idx=0)
                 roster = load_client_baskets()
-                if roster:
-                    px_now_map = {s: v[1] for s, v in prices.items() if not math.isnan(v[1]) and v[1] > 0}
-                    evals = evaluate_all_clients_and_diffs(roster, px_now_map, basket_picks)
-                    r_trs_list = []
-                    for ev in evals:
-                        ret_cls = "pill-g" if ev["ret_pct"] >= 0 else "pill-r"
-                        twrr_v = float(ev.get("twrr_pct", ev["ret_pct"]))
-                        twrr_cls = "pill-g" if twrr_v >= 0 else "pill-r"
-                        tg_cls = "pill-g" if ev["telegram_alerts"] else "pill-n"
-                        tg_txt_badge = "TG ON" if ev["telegram_alerts"] else "OFF"
-                        cf_n = int(ev.get("cf_count", 0))
-                        cf_tag = f" · {cf_n} CF" if cf_n > 0 else ""
-                        net_inv_v = float(ev.get("net_invested_inr", ev["cash_capital_inr"]))
-                        r_trs_list.append(
-                            f'<tr><td><strong>{esc(ev["name"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["as_of"])} · {esc(ev["mode"][:20])}{cf_tag}</div></td>'
-                            f'<td class="num">{inr(net_inv_v)}</td>'
-                            f'<td class="num"><strong>{inr(ev["live_nav_inr"])}</strong></td>'
-                            f'<td class="num"><span class="pill {ret_cls}">{ev["pnl_inr"]:+,.0f} ({ev["ret_pct"]:+.2f}%)</span></td>'
-                            f'<td class="num"><span class="pill {twrr_cls}">{twrr_v:+.2f}%</span></td>'
-                            f'<td><span class="pill {tg_cls}">{tg_txt_badge}</span></td>'
-                            f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(ev["diff_summary"])}</td></tr>'
-                        )
-                    r_trs = "".join(r_trs_list)
+                px_now_map = {s: v[1] for s, v in prices.items() if not math.isnan(v[1]) and v[1] > 0}
+
+                if cli_mode.startswith("1."):
                     render_html(
-                        f'<div class="aq-tbl-wrap" style="margin:12px 0 8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>👥 Multi-Client Saved Roster, True TWRR &amp; Rebalance Diffs ({len(roster)} Clients)</span><span class="pill pill-g">DEPOSIT-PROOF TWRR</span></div>'
-                        f'<table class="aq-tbl"><thead><tr><th>Client</th><th class="num">Net Invested ₹</th><th class="num">Live NAV ₹</th><th class="num">Simple PnL</th><th class="num">True TWRR</th><th>Alerts</th><th class="aq-wrap">Diff Orders vs Target Top-8</th></tr></thead>'
-                        f'<tbody>{r_trs}</tbody></table></div>'
+                        '<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-accent);">'
+                        '<div class="aq-card-hd"><span>💼 Client Basket Proposal Simulator (Clean Quick Sizing)</span><span class="pill pill-g">STEP 1 · CREATE / PITCH</span></div>'
+                        '<div style="font-size:12px;color:var(--aq-muted);">Naye client ke liye budget daal kar exact NSE share quantities + PDF/CSV banayein (aur 1 click mein roster mein save karein). Manual Buy/Sell/Cash editing ke liye upar Tab <strong>2. Manual Client Portfolio</strong> use karein.</div>'
+                        '</div>'
                     )
-                    all_rows_export = []
-                    for ev, raw_c in zip(evals, roster):
-                        for d_ord in ev["diff_orders"]:
-                            all_rows_export.append({"Client": ev["name"], "Action_Type": "REBALANCE_DIFF", "Side": d_ord["Side"], "Symbol": d_ord["Symbol"], "Qty": d_ord["Qty"], "Est_Px": d_ord["Est_Px"], "Value_INR": d_ord["Value_INR"]})
-                        if not ev["diff_orders"]:
-                            for h_c in raw_c.get("holdings", []):
-                                all_rows_export.append({"Client": ev["name"], "Action_Type": "ACTIVE_HOLD", "Side": "HOLD", "Symbol": h_c["Symbol"], "Qty": h_c["Qty"], "Est_Px": h_c.get("Entry_Price", 0.0), "Value_INR": round(int(h_c["Qty"]) * float(px_now_map.get(h_c["Symbol"], h_c.get("Entry_Price", 0.0))), 2)})
-                    bulk_csv = pd.DataFrame(all_rows_export).to_csv(index=False) if all_rows_export else "Client,Message\nNone,Aligned"
-                    mc1, mc2 = st.columns(2, gap="small")
-                    with mc1:
+                    cb1, cb2, cb3, cb4 = st.columns([1.3, 1.6, 1.15, 1.15], gap="small")
+                    with cb1:
+                        client_label = st.text_input("Client Name / Reference", value="New Client Proposal", key="inp_cli_name")
+                    with cb2:
+                        basket_src = st.selectbox(
+                            "Basket Selection Mode",
+                            ["Replicate Active Model Top-8", "Fresh Live FPI 150 Top-8 (Today)", "Custom Client Stocks (Other Broker / Own List)"],
+                            index=0,
+                            key="sel_cli_src",
+                        )
+                    with cb3:
+                        client_cash = st.number_input("Cash Basket Capital ₹", min_value=100000.0, max_value=100000000.0, step=100000.0, value=1000000.0, key="inp_sizer_cash")
+                    with cb4:
+                        client_opt = st.number_input("Optional Hedged Options Pool ₹", min_value=0.0, max_value=100000000.0, step=200000.0, value=float(client_cash * 2.0), key="inp_sizer_opt")
+
+                    basket_picks = holdings
+                    if basket_src.startswith("Custom"):
+                        raw_cust = st.text_input(
+                            "Enter Client NSE Symbols (comma-separated, up to 15 stocks — e.g. other broker call/holdings)",
+                            value="RELIANCE, HDFCBANK, TCS, INFY, SUNPHARMA, TRENT",
+                            key="inp_cli_custom_syms",
+                        )
+                        cust_list = list(dict.fromkeys(s.strip().upper().replace(".NS", "") for s in raw_cust.split(",") if s.strip()))[:15]
+                        st.session_state["aq_custom_watch"] = cust_list
+                        if cust_list:
+                            cust_px = cached_custom_stock_quotes(tuple(cust_list))
+                            cust_picks = []
+                            for s_c in cust_list:
+                                c_ltp, c_ind = cust_px.get(s_c, (0.0, "Custom NSE"))
+                                if c_ltp > 0:
+                                    cust_picks.append({"Symbol": s_c, "Industry": c_ind, "LTP": c_ltp, "Reason": "Custom Client Call / Other Broker Stock (Outside FPI 150 Model)"})
+                            if cust_picks:
+                                basket_picks = cust_picks
+                        render_html('<div class="aq-alert"><span><strong>Custom Client Mode:</strong> FPI 150 Model untouched rahega; custom stocks ki live news Left Sidebar mein dikhengi.</span><span class="pill pill-a">ISOLATED CUSTOM BASKET</span></div>')
+                    elif basket_src.startswith("Fresh"):
+                        with st.spinner("Scanning live NIFTY INDIA FPI 150 rankings for fresh client basket..."):
+                            fresh_sig, fresh_info = cached_fresh_fpi_scan()
+                        buys_sig = fresh_sig[fresh_sig["Signal"].astype(str).str.startswith("BUY")].head(8) if not fresh_sig.empty else pd.DataFrame()
+                        if not buys_sig.empty:
+                            fresh_picks = []
+                            for _, sr in buys_sig.iterrows():
+                                sym_s = str(sr["Symbol"]).upper()
+                                _, s_px, _, _, _ = prices.get(sym_s, (as_of, float(sr["Close"]), float(sr["Close"]), 0.0, 0.0))
+                                sc_v = sr.get("RiskAdj_Score", "--")
+                                fresh_picks.append({
+                                    "Symbol": sym_s,
+                                    "Industry": str(sr.get("Industry", "")),
+                                    "LTP": s_px if (s_px and s_px > 0) else float(sr["Close"]),
+                                    "Reason": f"Live FPI 150 ({fresh_info.get('as_of', as_of)}) | Score {sc_v} | {sr.get('Industry', '')}",
+                                })
+                            basket_picks = fresh_picks
+
+                    sim_opt = cached_opt_plan("NIFTY", 5)
+                    sim = simulate_client_capital(client_cash, basket_picks, client_opt, sim_opt)
+                    cap_rules = get_capital_basket_rules(client_cash, len(sim["rows"]))
+                    sz_trs = "".join(
+                        f'<tr><td><strong>{esc(r["Symbol"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(r.get("Industry", ""))}</div></td>'
+                        f'<td class="num">{inr(r["LTP"])}</td><td class="num"><strong>{r["Qty"]}</strong></td>'
+                        f'<td class="num">{inr(r["Deployed_INR"])}</td><td class="num">{inr(r["Est_Charges_INR"])}</td>'
+                        f'<td class="num">{inr(r["Idle_INR"])}</td><td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(r.get("Basis", ""))}</td></tr>'
+                        for r in sim["rows"]
+                    )
+                    render_html(
+                        f'<div class="aq-card" style="margin:6px 0 8px;border-left:3px solid var(--aq-green);">'
+                        f'<div class="aq-card-hd"><span>📏 Portfolio Sizing Rulebook ({esc(cap_rules["tier"])})</span><span class="pill {cap_rules["severity"]}">{esc(cap_rules["status"])}</span></div>'
+                        f'<div style="font-size:12px;color:var(--aq-muted);">{esc(cap_rules["advice"])} &nbsp;|&nbsp; <strong style="color:var(--aq-text);">1L=4–6 · 2L=8 · 5L–10L=8–10 · 25L=10–12 · 50L–1Cr=12–15 Max</strong></div>'
+                        f'</div>'
+                        f'<div class="aq-kpi-grid" style="margin-top:6px;">'
+                        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Simulated Cash Deployment</div><div class="aq-kpi-val">{inr(sim["deployed_inr"])}</div><div class="aq-kpi-sub pos">{sim["deploy_pct"]}% deployed · Fee {inr(sim["charges_inr"])}</div></div>'
+                        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Cash + LiquidBees Yield</div><div class="aq-kpi-val">{inr(sim["idle_inr"])}</div><div class="aq-kpi-sub pos">Est. +{inr(sim["liquid_yr_inr"])}/yr @ 6.5%</div></div>'
+                        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled NIFTY Option Lots</div><div class="aq-kpi-val">{sim["opt_lots"]} Lots</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Margin {inr(sim["opt_margin_used_inr"])} · {esc(sim["opt_strategy"])}</div></div>'
+                        f'<div class="aq-kpi"><div class="aq-kpi-lbl">Scaled Weekly Hedged Credit</div><div class="aq-kpi-val pos">{inr(sim["opt_weekly_credit_inr"])}</div><div class="aq-kpi-sub neg">Hard Max Loss {inr(sim["opt_max_loss_inr"])}</div></div>'
+                        f'</div>'
+                        '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr><th>Basket Stock</th><th class="num">LTP</th><th class="num">Buy Qty</th><th class="num">Deployed ₹</th><th class="num">Discount CNC Fee</th><th class="num">Slot Idle ₹</th><th class="aq-wrap">Selection Basis</th></tr></thead>'
+                        f'<tbody>{sz_trs}</tbody></table></div>'
+                    )
+                    with st.expander("🎯 Client Call Levels (Buy / SL / 2R–3R Target) & Mid-Month Averaging Simulator", expanded=False):
+                        call_syms = [r["Symbol"] for r in sim["rows"]]
+                        av1, av2, av3 = st.columns([1.4, 1.0, 1.2], gap="small")
+                        with av1:
+                            avg_sym = st.selectbox("Select Stock to Test Dip / Average", call_syms or ["NIFTY"], key="sel_avg_sym")
+                        with av2:
+                            avg_dip = st.number_input("Dip / Call Drop %", min_value=-35.0, max_value=15.0, step=1.0, value=-8.0, key="inp_avg_dip")
+                        with av3:
+                            avg_tranche = st.number_input("Add Capital (% of Slot)", min_value=25.0, max_value=200.0, step=25.0, value=100.0, key="inp_avg_tr")
+                        rows_k = tuple((str(r["Symbol"]), int(r["Qty"]), float(r["LTP"])) for r in sim["rows"])
+                        c_res = cached_calls_and_average(
+                            rows_k,
+                            float(client_cash),
+                            str(avg_sym),
+                            float(avg_dip),
+                            float(avg_tranche),
+                            float(cap_rules["max_stock_wt_pct"]),
+                        )
+                        av = c_res.get("avg_sim")
+                        if av:
+                            render_html(
+                                f'<div class="aq-card" style="margin:6px 0 10px;border-left:3px solid var(--aq-amber);">'
+                                f'<div class="aq-card-hd"><span>⚖️ Average / Buy-on-Dip Simulation ({esc(av["Symbol"])} at {avg_dip:+.0f}% Drop · ₹{av["Dip_Px"]:,.2f})</span>'
+                                f'<span class="pill {av["Severity"]}">{esc(av["Verdict"])}</span></div>'
+                                f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;margin-bottom:6px;">'
+                                f'<span class="aq-chip">Qty: <strong>{av["Base_Qty"]} + {av["Add_Qty"]} = {av["Tot_Qty"]} sh</strong></span>'
+                                f'<span class="aq-chip">Weighted Avg: <strong>₹{av["Entry0"]:,.2f} &rarr; ₹{av["New_Avg"]:,.2f}</strong> (+{av["Breakeven_Bounce_Pct"]}% bounce needed)</span>'
+                                f'<span class="aq-chip">Stock Wt: <strong>{av["Old_Wt_Pct"]}% &rarr; {av["New_Wt_Pct"]}%</strong> (Tier Max {cap_rules["max_stock_wt_pct"]:.0f}%)</span>'
+                                f'<span class="aq-chip">Max Loss at SL ₹{av["SL"]:,.2f}: <strong class="neg">-{inr(av["New_Loss_At_SL_INR"])}</strong></span>'
+                                f'</div><div style="font-size:11.8px;color:var(--aq-muted);">{esc(av["Why"])}</div></div>'
+                            )
+                        c_trs = "".join(
+                            f'<tr><td><strong>{esc(cl["Symbol"])}</strong></td><td class="num">{cl["Qty"]} ({cl["Wt_Pct"]}%)</td>'
+                            f'<td class="num">{inr(cl["Entry"])}</td><td class="num neg"><strong>{inr(cl["SL"])}</strong> ({cl["Risk_Pct"]}%)</td>'
+                            f'<td class="num pos">{inr(cl["T1_2R"])}</td><td class="num pos">{inr(cl["T2_3R"])}</td>'
+                            f'<td class="num neg">-{inr(cl["Max_Port_Loss_INR"])}</td>'
+                            f'<td><span class="pill {cl["Rule_Sev"]}">{esc(cl["Avg_Rule"])}</span></td></tr>'
+                            for cl in c_res.get("calls", [])
+                        )
+                        render_html(
+                            '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
+                            '<th>Stock</th><th class="num">Qty (Wt%)</th><th class="num">Entry / CMP</th>'
+                            '<th class="num">ATR Hard SL</th><th class="num">Target 1 (2R)</th><th class="num">Target 2 (3R)</th>'
+                            '<th class="num">SL Port Risk ₹</th><th>Dip / Avg Guardrail</th>'
+                            f'</tr></thead><tbody>{c_trs}</tbody></table></div>'
+                        )
+                    sc_cli = compute_live_risk_scorecard(nav_df, hist_df)
+                    cli_html = build_client_basket_report_html(
+                        client_name=client_label,
+                        basket_mode=basket_src,
+                        as_of=as_of,
+                        sim=sim,
+                        nifty_now=nifty_now,
+                        regime=regime,
+                        scorecard=sc_cli,
+                    )
+                    cli_csv = pd.DataFrame([
+                        {"Exchange": "NSE", "Symbol": r["Symbol"], "Side": "BUY", "Qty": r["Qty"], "OrderType": "CNC", "Est_LTP": r["LTP"], "Est_Value_INR": r["Deployed_INR"], "Est_Fees_INR": r["Est_Charges_INR"]}
+                        for r in sim["rows"]
+                    ]).to_csv(index=False)
+                    dl1, dl2 = st.columns(2, gap="small")
+                    with dl1:
                         st.download_button(
-                            "📦 Download All-Clients Master CSV",
-                            data=bulk_csv.encode("utf-8"),
-                            file_name=f"All_Clients_Basket_Diffs_{as_of}.csv",
+                            "📄 Download Client Basket Proposal (.html/PDF)",
+                            data=cli_html.encode("utf-8"),
+                            file_name=f"Client_Basket_{as_of}.html",
+                            mime="text/html",
+                            use_container_width=True,
+                            key="btn_dl_cli_prop",
+                        )
+                    with dl2:
+                        st.download_button(
+                            "📊 Download Broker Execution Basket (.csv)",
+                            data=cli_csv.encode("utf-8"),
+                            file_name=f"Client_Basket_Orders_{as_of}.csv",
                             mime="text/csv",
                             use_container_width=True,
-                            key="btn_dl_bulk_cli",
+                            key="btn_dl_cli_csv",
                         )
-                    with mc2:
-                        if not is_client and st.button("📲 Send Client Updates to Telegram Now", key="btn_send_cli_tg", disabled=not is_telegram_configured(), use_container_width=True):
-                            tg_txt = format_clients_update_telegram(roster, basket_picks, px_now_map, f"Manual Client Basket Status & Diffs ({as_of})")
-                            if tg_txt:
-                                tg_r = send_telegram_alert(tg_txt)
-                                st.success("Client updates sent to Telegram!") if tg_r.get("ok") else st.error(tg_r.get("reason"))
-                            else:
-                                st.info("No clients have Telegram alerts enabled.")
                     if not is_client:
-                        with st.expander("💸 Record Client Deposit / Withdrawal (True TWRR Ledger)", expanded=False):
-                            cf_map = {f"{ev['name']} (NAV ₹{ev['live_nav_inr']:,.0f})": ev for ev in evals}
-                            cf_sel_lbl = st.selectbox("Select Client", list(cf_map.keys()), key="sel_cf_cli")
-                            cf_c1, cf_c2, cf_c3 = st.columns([1.2, 1.0, 1.0], gap="small")
-                            with cf_c1:
-                                cf_kind = st.selectbox("Cashflow Type", ["DEPOSIT (+ Add Capital)", "WITHDRAWAL (- Withdraw Capital)"], key="sel_cf_kind")
-                            with cf_c2:
-                                cf_amt = st.number_input("Amount ₹", min_value=1000.0, step=10000.0, value=50000.0, key="num_cf_amt")
-                            with cf_c3:
+                        sv1, sv2 = st.columns([2.0, 1.5], gap="small")
+                        with sv1:
+                            cli_tg_flag = st.checkbox("Include this client in automated Telegram Rebalance & Shock alerts", value=True, key="chk_cli_tg")
+                        with sv2:
+                            if st.button("💾 Save Client to Multi-Client Roster", key="btn_save_cli_roster", use_container_width=True):
+                                res_sv = save_client_basket_record(
+                                    client_name=client_label,
+                                    mode=basket_src,
+                                    cash_capital_inr=client_cash,
+                                    opt_capital_inr=client_opt,
+                                    sim_result=sim,
+                                    as_of=as_of,
+                                    telegram_alerts=cli_tg_flag,
+                                    sync_github=True,
+                                )
+                                if res_sv.get("ok"):
+                                    st.success(f"Saved {client_label} ({res_sv['count']} clients in roster | {res_sv['sync'].get('status', 'LOCAL')})")
+                                    st.rerun()
+                                else:
+                                    st.warning(res_sv.get("msg"))
+
+                elif cli_mode.startswith("2."):
+                    render_html(
+                        '<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-green);">'
+                        '<div class="aq-card-hd"><span>🛠️ Manual Client Portfolio Manager (Simple Buy / Sell / Import / Cash)</span><span class="pill pill-g">STEP-BY-STEP</span></div>'
+                        '<div style="font-size:12px;color:var(--aq-muted);">Confusion zero: pehle Client chunein (ya naya banayein) -> uske holdings dekhein -> seedha BUY, SELL, Existing Demat Import, ya Cash Deposit/Withdrawal karein. Sab calculation &amp; True TWRR automatic hota hai.</div>'
+                        '</div>'
+                    )
+                    if not is_client:
+                        with st.expander("➕ Naya Manual Client Add Karein (Blank Ledger with Cash)", expanded=not bool(roster)):
+                            nc1, nc2, nc3 = st.columns([1.4, 1.1, 1.0], gap="small")
+                            with nc1:
+                                new_c_name = st.text_input("Client Full Name", placeholder="e.g. Amit Sharma 5L", key="inp_man_new_name")
+                            with nc2:
+                                new_c_cash = st.number_input("Starting Cash Capital ₹", min_value=10000.0, step=50000.0, value=500000.0, key="num_man_new_cash")
+                            with nc3:
                                 st.write("")
-                                if st.button("🔒 Lock Sub-Period & Record", key="btn_cf_lock", use_container_width=True):
-                                    ev_t = cf_map[cf_sel_lbl]
+                                if st.button("Create Client Ledger", key="btn_man_create_cli", use_container_width=True):
+                                    cr = create_manual_client(new_c_name, starting_cash_inr=float(new_c_cash), sync_github=True)
+                                    if cr.get("ok"):
+                                        st.success(f"Created manual client '{new_c_name}' with ₹{new_c_cash:,.0f} idle cash!")
+                                        st.rerun()
+                                    else:
+                                        st.error(cr.get("msg", "Could not create client"))
+
+                    if not roster:
+                        st.info("Abhi koi client saved nahi hai. Upar '➕ Naya Manual Client Add Karein' ya Tab 1 se pehla client banayein.")
+                    else:
+                        evals_m = evaluate_all_clients_and_diffs(roster, px_now_map, holdings)
+                        cli_pick_map = {f"{ev['name']} (NAV ₹{ev['live_nav_inr']:,.0f} | TWRR {ev['twrr_pct']:+.2f}%)": (ev, raw_c) for ev, raw_c in zip(evals_m, roster)}
+                        sel_m_lbl = st.selectbox("Step 1 · Select Client to Manage", list(cli_pick_map.keys()), key="sel_man_client")
+                        ev_m, raw_m = cli_pick_map[sel_m_lbl]
+                        m_idle = float(raw_m.get("unallocated_cash_inr", 0.0))
+                        m_twrr = float(ev_m.get("twrr_pct", ev_m["ret_pct"]))
+                        m_pnl_cls = "pos" if ev_m["pnl_inr"] >= 0 else "neg"
+                        m_tw_cls = "pos" if m_twrr >= 0 else "neg"
+                        render_html(
+                            f'<div class="aq-kpi-grid" style="margin:6px 0 10px;">'
+                            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{esc(ev_m["name"])} · Net Invested</div><div class="aq-kpi-val">{inr(ev_m["net_invested_inr"])}</div><div class="aq-kpi-sub">{len(raw_m.get("holdings", []))} Stocks · Mode: {esc(raw_m.get("mode", "Manual"))}</div></div>'
+                            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Idle Available Cash</div><div class="aq-kpi-val pos">{inr(m_idle)}</div><div class="aq-kpi-sub">Ready for Manual BUY / Withdraw</div></div>'
+                            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Live Portfolio Value (NAV)</div><div class="aq-kpi-val">{inr(ev_m["live_nav_inr"])}</div><div class="aq-kpi-sub {m_pnl_cls}">PnL {ev_m["pnl_inr"]:+,.0f} ({ev_m["ret_pct"]:+.2f}%)</div></div>'
+                            f'<div class="aq-kpi"><div class="aq-kpi-lbl">True Skill Return (TWRR)</div><div class="aq-kpi-val {m_tw_cls}">{m_twrr:+.2f}%</div><div class="aq-kpi-sub">Cashflows Logged: {ev_m.get("cf_count", 0)}</div></div>'
+                            f'</div>'
+                        )
+
+                        if not is_client:
+                            act_col1, act_col2 = st.columns([1.35, 1.0], gap="medium")
+                            with act_col1:
+                                st.markdown("**Step 2A · Buy / Sell / Import Existing Stock**")
+                                tr_side = st.selectbox("Action", ["BUY (Uses Idle Cash)", "SELL (From Held Stocks)", "IMPORT_HOLD (External Demat — No Cash Debit)"], key="sel_man_side")
+                                held_syms_m = [str(h["Symbol"]).upper() for h in raw_m.get("holdings", []) if int(h.get("Qty", 0)) > 0]
+                                if tr_side.startswith("SELL") and held_syms_m:
+                                    tr_sym = st.selectbox("Held Stock to Sell", held_syms_m, key="sel_man_sell_sym")
+                                else:
+                                    tr_sym = st.text_input("NSE Stock Symbol", value="HDFCBANK", key="inp_man_sym")
+                                mq1, mq2 = st.columns(2, gap="small")
+                                with mq1:
+                                    tr_qty = st.number_input("Quantity (Shares)", min_value=1, step=1, value=10, key="num_man_qty")
+                                with mq2:
+                                    tr_px = st.number_input("Price ₹ (0 = Auto Live LTP)", min_value=0.0, step=10.0, value=0.0, key="num_man_px")
+                                tr_note = st.text_input("Trade Note (Optional)", value="Client Manual Instruction", key="inp_man_note")
+                                if st.button("✅ Apply Stock Entry to Client", key="btn_man_trade", use_container_width=True):
+                                    side_code = "SELL" if tr_side.startswith("SELL") else ("IMPORT_HOLD" if tr_side.startswith("IMPORT") else "BUY")
+                                    tr_res = apply_manual_client_trade(
+                                        client_id=ev_m["id"],
+                                        side=side_code,
+                                        symbol=tr_sym,
+                                        qty=int(tr_qty),
+                                        price_inr=float(tr_px),
+                                        note=tr_note,
+                                        sync_github=True,
+                                    )
+                                    if tr_res.get("ok"):
+                                        st.success(f"{tr_res['side']} {tr_res['symbol']} x{tr_res['qty']} @ ₹{tr_res['price_inr']:,.2f} done (Fee ₹{tr_res['fee_inr']:,.2f}). Idle Cash: ₹{tr_res['idle_cash_inr']:,.2f}")
+                                        st.rerun()
+                                    else:
+                                        st.error(tr_res.get("msg", "Trade failed"))
+
+                            with act_col2:
+                                st.markdown("**Step 2B · Cash Deposit / Withdrawal (True TWRR)**")
+                                cf_kind_m = st.selectbox("Cashflow Type", ["DEPOSIT (+ Add Capital)", "WITHDRAWAL (- Withdraw Capital)"], key="sel_cf_kind")
+                                cf_amt_m = st.number_input("Amount ₹", min_value=1000.0, step=10000.0, value=50000.0, key="num_cf_amt")
+                                if st.button("🔒 Lock TWRR & Update Cash", key="btn_cf_lock", use_container_width=True):
                                     cf_res = record_client_cashflow(
-                                        ev_t["id"],
-                                        "DEPOSIT" if cf_kind.startswith("DEPOSIT") else "WITHDRAWAL",
-                                        float(cf_amt),
-                                        float(ev_t["live_nav_inr"]),
+                                        ev_m["id"],
+                                        "DEPOSIT" if cf_kind_m.startswith("DEPOSIT") else "WITHDRAWAL",
+                                        float(cf_amt_m),
+                                        float(ev_m["live_nav_inr"]),
                                         sync_github=True,
                                     )
                                     if cf_res.get("ok"):
-                                        st.success(f"{cf_res['client']}: Net Inv ₹{cf_res['net_invested_inr']:,.0f} | True TWRR {cf_res['twrr_pct']:+.2f}% | Idle Cash ₹{cf_res['new_idle_inr']:,.0f}")
+                                        st.success(f"Updated Cash | True TWRR: {cf_res['twrr_pct']:+.2f}% | Idle: ₹{cf_res['new_idle_inr']:,.0f}")
                                         st.rerun()
                                     else:
-                                        st.error(cf_res.get("msg", "Failed to record cashflow"))
+                                        st.error(cf_res.get("msg", "Cashflow failed"))
+                                st.write("")
+                                if st.button("🗑️ Delete This Client Completely", key="btn_man_del_this", use_container_width=True):
+                                    d_res = delete_client_basket_record(ev_m["id"], sync_github=True)
+                                    if d_res.get("ok"):
+                                        st.success(f"Deleted {ev_m['name']} from roster.")
+                                        st.rerun()
 
-                        with st.expander("⚡ Safety-Locked Multi-Client Broker Split Execution", expanded=False):
-                            split_preview = build_multi_client_split_tickets(evals, pin_ok=False, live_confirm=False, angel_mode="MARKET_325")
-                            split_rows = split_preview.get("client_rows") or []
-                            if not split_rows:
-                                st.info("Sab saved clients already Target Top-8 ke saath aligned hain — 0 split orders pending.")
-                            else:
-                                sp_trs = "".join(
-                                    f'<tr><td><strong>{esc(r["Client"])}</strong></td><td><span class="pill {"pill-g" if r["Side"]=="BUY" else "pill-r"}">{esc(r["Side"])}</span></td>'
-                                    f'<td><strong>{esc(r["Symbol"])}</strong></td><td class="num">{int(r["Qty"])}</td>'
-                                    f'<td class="num">{inr(r["Est_Px"])}</td><td class="num"><strong>{inr(r["Est_Val_INR"])}</strong></td></tr>'
-                                    for r in split_rows
-                                )
-                                render_html(
-                                    f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><div class="aq-card-hd" style="padding:6px 4px;"><span>Combined Client Split Preview ({len(split_rows)} Child Tickets)</span><span class="pill pill-a">{esc(split_preview["mode"])}</span></div>'
-                                    f'<table class="aq-tbl"><thead><tr><th>Client</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Est Px ₹</th><th class="num">Value ₹</th></tr></thead><tbody>{sp_trs}</tbody></table></div>'
-                                )
-                                sp1, sp2, sp3 = st.columns([1.2, 1.0, 1.2], gap="small")
-                                with sp1:
-                                    sp_win = st.selectbox("Execution Window", ["3:25–3:29 PM IST Live Market", "3:31–3:40 PM IST Closing CAS", "Post-Close Queue"], key="sel_sp_win")
-                                with sp2:
-                                    sp_pin = st.text_input("Safety Lock PIN", type="password", placeholder="PIN (5180)", key="inp_sp_pin")
-                                with sp3:
-                                    sp_live = st.checkbox("Confirm Real Angel CNC Orders", value=False, key="chk_sp_live")
-                                sp_mode_code = "CAS_LIMIT_336" if "3:31" in sp_win else ("POSTCLOSE_350" if "Post-Close" in sp_win else "MARKET_325")
-                                expected_pin_sp = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
-                                sp_b1, sp_b2 = st.columns(2, gap="small")
-                                with sp_b1:
-                                    split_csv = pd.DataFrame(split_rows).to_csv(index=False)
-                                    st.download_button("📄 Download Client Split CSV", data=split_csv.encode("utf-8"), file_name=f"Multi_Client_Split_{as_of}.csv", mime="text/csv", use_container_width=True, key="btn_dl_split_csv")
-                                with sp_b2:
-                                    if st.button("⚡ Execute Safety-Locked Split", key="btn_exec_split", use_container_width=True):
-                                        if sp_pin.strip() != expected_pin_sp:
-                                            st.error("Wrong Safety Lock PIN! Multi-client split blocked.")
-                                        else:
-                                            exec_sp = build_multi_client_split_tickets(evals, pin_ok=True, live_confirm=bool(sp_live), angel_mode=sp_mode_code)
-                                            if exec_sp.get("executed_live"):
-                                                st.success(f"LIVE SPLIT SENT ({exec_sp['mode']}): {exec_sp['reason']}")
-                                                if is_telegram_configured():
-                                                    send_telegram_alert(f"⚡ Multi-Client Split Executed ({exec_sp['mode']}): {len(split_rows)} child orders.")
+                        # Show this client's live holdings cleanly
+                        h_raw_list = raw_m.get("holdings", [])
+                        miss_syms = tuple(str(h["Symbol"]).upper() for h in h_raw_list if str(h["Symbol"]).upper() not in px_now_map)
+                        extra_px = cached_custom_stock_quotes(miss_syms) if miss_syms else {}
+                        mh_rows = []
+                        for h_it in h_raw_list:
+                            hsym = str(h_it["Symbol"]).upper()
+                            hq = int(h_it.get("Qty", 0))
+                            hen = float(h_it.get("Entry_Price", 0.0))
+                            hltp = float(px_now_map.get(hsym) or (extra_px.get(hsym, (0.0,))[0]) or hen)
+                            hval = round(hq * hltp, 2)
+                            hpnl = round(hval - (hq * hen), 2)
+                            hpct = ((hltp / hen) - 1.0) * 100.0 if hen > 0 else 0.0
+                            hp_cls = "pos" if hpnl >= 0 else "neg"
+                            mh_rows.append(
+                                f'<tr><td><strong>{esc(hsym)}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(h_it.get("Industry", "Equity"))}</div></td>'
+                                f'<td class="num">{hq}</td><td class="num">{inr(hen)}</td><td class="num">{inr(hltp)}</td>'
+                                f'<td class="num"><strong>{inr(hval)}</strong></td>'
+                                f'<td class="num"><span class="{hp_cls}">{hpnl:+,.2f} ({hpct:+.2f}%)</span></td></tr>'
+                            )
+                        mh_body = "".join(mh_rows) or '<tr><td colspan="6" style="text-align:center;color:var(--aq-muted);">Abhi is client ke paas 0 shares hold hain — upar BUY ya IMPORT_HOLD karein.</td></tr>'
+                        render_html(
+                            f'<div class="aq-tbl-wrap" style="margin-top:10px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>📋 {esc(ev_m["name"])} · Live Holdings</span><span class="pill pill-n">Saved {esc(raw_m.get("saved_ist", ev_m["as_of"]))}</span></div>'
+                            f'<table class="aq-tbl"><thead><tr><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Buy ₹</th><th class="num">Live LTP ₹</th><th class="num">Current Value ₹</th><th class="num">MTM P&amp;L</th></tr></thead>'
+                            f'<tbody>{mh_body}</tbody></table></div>'
+                        )
+                        tlog_m = raw_m.get("trade_log") or []
+                        if tlog_m:
+                            tl_rows = "".join(
+                                f'<tr><td>{esc(tl["Timestamp_IST"])}</td><td><span class="pill {"pill-g" if tl["Side"]=="BUY" else ("pill-r" if tl["Side"]=="SELL" else "pill-n")}">{esc(tl["Side"])}</span></td>'
+                                f'<td><strong>{esc(tl["Symbol"])}</strong></td><td class="num">{int(tl["Qty"])}</td><td class="num">{inr(tl["Price_INR"])}</td><td class="num">{inr(tl["Charges_INR"])}</td>'
+                                f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(tl.get("Note", ""))}</td></tr>'
+                                for tl in reversed(tlog_m[-12:])
+                            )
+                            render_html(
+                                f'<div class="aq-tbl-wrap" style="margin-top:10px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🧾 {esc(ev_m["name"])} · Manual Trade Audit Log</span><span class="pill pill-g">{len(tlog_m)} ENTRIES</span></div>'
+                                f'<table class="aq-tbl"><thead><tr><th>Time (IST)</th><th>Action</th><th>Symbol</th><th class="num">Qty</th><th class="num">Price ₹</th><th class="num">Fees ₹</th><th>Note</th></tr></thead><tbody>{tl_rows}</tbody></table></div>'
+                            )
+
+                else:
+                    if not roster:
+                        st.info("Abhi koi saved client roster mein nahi hai. Tab 1 ya Tab 2 se client add karein.")
+                    else:
+                        evals = evaluate_all_clients_and_diffs(roster, px_now_map, holdings)
+                        r_trs_list = []
+                        for ev in evals:
+                            ret_cls = "pill-g" if ev["ret_pct"] >= 0 else "pill-r"
+                            twrr_v = float(ev.get("twrr_pct", ev["ret_pct"]))
+                            twrr_cls = "pill-g" if twrr_v >= 0 else "pill-r"
+                            tg_cls = "pill-g" if ev["telegram_alerts"] else "pill-n"
+                            tg_txt_badge = "TG ON" if ev["telegram_alerts"] else "OFF"
+                            cf_n = int(ev.get("cf_count", 0))
+                            cf_tag = f" · {cf_n} CF" if cf_n > 0 else ""
+                            net_inv_v = float(ev.get("net_invested_inr", ev["cash_capital_inr"]))
+                            r_trs_list.append(
+                                f'<tr><td><strong>{esc(ev["name"])}</strong><div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["as_of"])} · {esc(ev["mode"][:20])}{cf_tag}</div></td>'
+                                f'<td class="num">{inr(net_inv_v)}</td>'
+                                f'<td class="num"><strong>{inr(ev["live_nav_inr"])}</strong></td>'
+                                f'<td class="num"><span class="pill {ret_cls}">{ev["pnl_inr"]:+,.0f} ({ev["ret_pct"]:+.2f}%)</span></td>'
+                                f'<td class="num"><span class="pill {twrr_cls}">{twrr_v:+.2f}%</span></td>'
+                                f'<td><span class="pill {tg_cls}">{tg_txt_badge}</span></td>'
+                                f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(ev["diff_summary"])}</td></tr>'
+                            )
+                        r_trs = "".join(r_trs_list)
+                        render_html(
+                            f'<div class="aq-tbl-wrap" style="margin:6px 0 8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>👥 All Saved Clients Roster, True TWRR &amp; Rebalance Diffs ({len(roster)} Clients)</span><span class="pill pill-g">DEPOSIT-PROOF TWRR</span></div>'
+                            f'<table class="aq-tbl"><thead><tr><th>Client</th><th class="num">Net Invested ₹</th><th class="num">Live NAV ₹</th><th class="num">Simple PnL</th><th class="num">True TWRR</th><th>Alerts</th><th class="aq-wrap">Diff Orders vs Model Top-8</th></tr></thead>'
+                            f'<tbody>{r_trs}</tbody></table></div>'
+                        )
+                        all_rows_export = []
+                        for ev, raw_c in zip(evals, roster):
+                            for d_ord in ev["diff_orders"]:
+                                all_rows_export.append({"Client": ev["name"], "Action_Type": "REBALANCE_DIFF", "Side": d_ord["Side"], "Symbol": d_ord["Symbol"], "Qty": d_ord["Qty"], "Est_Px": d_ord["Est_Px"], "Value_INR": d_ord["Value_INR"]})
+                            if not ev["diff_orders"]:
+                                for h_c in raw_c.get("holdings", []):
+                                    all_rows_export.append({"Client": ev["name"], "Action_Type": "ACTIVE_HOLD", "Side": "HOLD", "Symbol": h_c["Symbol"], "Qty": h_c["Qty"], "Est_Px": h_c.get("Entry_Price", 0.0), "Value_INR": round(int(h_c["Qty"]) * float(px_now_map.get(h_c["Symbol"], h_c.get("Entry_Price", 0.0))), 2)})
+                        bulk_csv = pd.DataFrame(all_rows_export).to_csv(index=False) if all_rows_export else "Client,Message\nNone,Aligned"
+                        mc1, mc2 = st.columns(2, gap="small")
+                        with mc1:
+                            st.download_button(
+                                "📦 Download All-Clients Master CSV",
+                                data=bulk_csv.encode("utf-8"),
+                                file_name=f"All_Clients_Basket_Diffs_{as_of}.csv",
+                                mime="text/csv",
+                                use_container_width=True,
+                                key="btn_dl_bulk_cli",
+                            )
+                        with mc2:
+                            if not is_client and st.button("📲 Send Client Updates to Telegram Now", key="btn_send_cli_tg", disabled=not is_telegram_configured(), use_container_width=True):
+                                tg_txt = format_clients_update_telegram(roster, holdings, px_now_map, f"Manual Client Basket Status & Diffs ({as_of})")
+                                if tg_txt:
+                                    tg_r = send_telegram_alert(tg_txt)
+                                    st.success("Client updates sent to Telegram!") if tg_r.get("ok") else st.error(tg_r.get("reason"))
+                                else:
+                                    st.info("No clients have Telegram alerts enabled.")
+                        if not is_client:
+                            with st.expander("⚡ Safety-Locked Multi-Client Broker Split Execution", expanded=False):
+                                split_preview = build_multi_client_split_tickets(evals, pin_ok=False, live_confirm=False, angel_mode="MARKET_325")
+                                split_rows = split_preview.get("client_rows") or []
+                                if not split_rows:
+                                    st.info("Sab saved clients already Model Top-8 ke saath aligned hain — 0 split orders pending.")
+                                else:
+                                    sp_trs = "".join(
+                                        f'<tr><td><strong>{esc(r["Client"])}</strong></td><td><span class="pill {"pill-g" if r["Side"]=="BUY" else "pill-r"}">{esc(r["Side"])}</span></td>'
+                                        f'<td><strong>{esc(r["Symbol"])}</strong></td><td class="num">{int(r["Qty"])}</td>'
+                                        f'<td class="num">{inr(r["Est_Px"])}</td><td class="num"><strong>{inr(r["Est_Val_INR"])}</strong></td></tr>'
+                                        for r in split_rows
+                                    )
+                                    render_html(
+                                        f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><div class="aq-card-hd" style="padding:6px 4px;"><span>Combined Client Split Preview ({len(split_rows)} Child Tickets)</span><span class="pill pill-a">{esc(split_preview["mode"])}</span></div>'
+                                        f'<table class="aq-tbl"><thead><tr><th>Client</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Est Px ₹</th><th class="num">Value ₹</th></tr></thead><tbody>{sp_trs}</tbody></table></div>'
+                                    )
+                                    sp1, sp2, sp3 = st.columns([1.2, 1.0, 1.2], gap="small")
+                                    with sp1:
+                                        sp_win = st.selectbox("Execution Window", ["3:25–3:29 PM IST Live Market", "3:31–3:40 PM IST Closing CAS", "Post-Close Queue"], key="sel_sp_win")
+                                    with sp2:
+                                        sp_pin = st.text_input("Safety Lock PIN", type="password", placeholder="PIN (5180)", key="inp_sp_pin")
+                                    with sp3:
+                                        sp_live = st.checkbox("Confirm Real Angel CNC Orders", value=False, key="chk_sp_live")
+                                    sp_mode_code = "CAS_LIMIT_336" if "3:31" in sp_win else ("POSTCLOSE_350" if "Post-Close" in sp_win else "MARKET_325")
+                                    expected_pin_sp = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
+                                    sp_b1, sp_b2 = st.columns(2, gap="small")
+                                    with sp_b1:
+                                        split_csv = pd.DataFrame(split_rows).to_csv(index=False)
+                                        st.download_button("📄 Download Client Split CSV", data=split_csv.encode("utf-8"), file_name=f"Multi_Client_Split_{as_of}.csv", mime="text/csv", use_container_width=True, key="btn_dl_split_csv")
+                                    with sp_b2:
+                                        if st.button("⚡ Execute Safety-Locked Split", key="btn_exec_split", use_container_width=True):
+                                            if sp_pin.strip() != expected_pin_sp:
+                                                st.error("Wrong Safety Lock PIN! Multi-client split blocked.")
                                             else:
-                                                st.info(f"DRY-RUN LOCKED ({exec_sp['mode']}): {exec_sp['reason']}")
+                                                exec_sp = build_multi_client_split_tickets(evals, pin_ok=True, live_confirm=bool(sp_live), angel_mode=sp_mode_code)
+                                                if exec_sp.get("executed_live"):
+                                                    st.success(f"LIVE SPLIT SENT ({exec_sp['mode']}): {exec_sp['reason']}")
+                                                    if is_telegram_configured():
+                                                        send_telegram_alert(f"⚡ Multi-Client Split Executed ({exec_sp['mode']}): {len(split_rows)} child orders.")
+                                                else:
+                                                    st.info(f"DRY-RUN LOCKED ({exec_sp['mode']}): {exec_sp['reason']}")
 
-                        with st.expander("🗑️ Remove Client from Roster", expanded=False):
-                            del_opts = {f"{c['name']} ({c['id']})": c["id"] for c in roster}
-                            sel_del = st.selectbox("Select Client to Remove", list(del_opts.keys()), key="sel_del_cli")
-                            if st.button("Remove Selected Client", key="btn_del_cli"):
-                                d_res = delete_client_basket_record(del_opts[sel_del], sync_github=True)
-                                if d_res.get("ok"):
-                                    st.success("Removed client from roster.")
-                                    st.rerun()
-
-                bench = load_stress_benchmarks()
-                eps = bench.get("episodes", [])
-                ep_rows = "".join(
-                    f'<tr><td><strong>{esc(e["episode"])}</strong></td><td>{esc(e["start"])} → {esc(e["end"])}</td>'
-                    f'<td class="num"><span class="{"pos" if e["port_ret_pct"]>=0 else "neg"}">{e["port_ret_pct"]:+.2f}%</span></td>'
-                    f'<td class="num"><span class="{"pos" if e["nifty_ret_pct"]>=0 else "neg"}">{e["nifty_ret_pct"]:+.2f}%</span></td>'
-                    f'<td class="num neg">{e["port_maxdd_pct"]:.2f}%</td><td class="num neg">{e["nifty_maxdd_pct"]:.2f}%</td>'
-                    f'<td class="num"><span class="pill {"pill-g" if e["alpha_pct"]>=0 else "pill-r"}">{e["alpha_pct"]:+.2f}%</span></td></tr>'
-                    for e in eps
-                )
-                mm_ab = bench.get("midmonth_ablation", [])
-                ab_rows = "".join(
-                    f'<tr><td><strong>{esc(a["rule"])}</strong></td><td class="num pos">{a["cagr_pct"]:+.2f}%</td>'
-                    f'<td class="num neg">{a["max_dd_pct"]:.2f}%</td><td class="num">{a["sharpe"]:.2f}</td>'
-                    f'<td class="num">{a["calmar"]:.2f}</td><td class="num">{a["worst_12m_pct"]:+.2f}%</td>'
-                    f'<td class="num">{a["mid_exits"]}</td><td><span class="pill pill-n">{esc(a["verdict"])}</span></td></tr>'
-                    for a in mm_ab
-                )
-                render_html(
-                    '<div class="aq-card" style="margin:12px 0 10px;"><div class="aq-card-hd"><span>Verified 5Y Market Crash &amp; Mid-Month Exit Stress Backtests (FPI 150)</span><span class="pill pill-g">ACTUAL BACKTEST DATA</span></div></div>'
-                    '<div class="aq-tbl-wrap" style="margin-bottom:12px;"><table class="aq-tbl"><thead><tr>'
-                    '<th>Market Episode</th><th>Window</th><th class="num">FPI 150 Port %</th><th class="num">NIFTY 50 %</th>'
-                    '<th class="num">Port MaxDD</th><th class="num">NIFTY MaxDD</th><th class="num">Alpha</th>'
-                    f'</tr></thead><tbody>{ep_rows}</tbody></table></div>'
-                    '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
-                    '<th>Mid-Month Exit / Profit Rule Backtest (2022–2026)</th><th class="num">Post-Tax CAGR</th><th class="num">MaxDD</th>'
-                    '<th class="num">Sharpe</th><th class="num">Calmar</th><th class="num">Worst 12M</th><th class="num">Exits</th><th>Quant Verdict</th>'
-                    f'</tr></thead><tbody>{ab_rows}</tbody></table></div>'
-                )
+                    bench = load_stress_benchmarks()
+                    eps = bench.get("episodes", [])
+                    ep_rows = "".join(
+                        f'<tr><td><strong>{esc(e["episode"])}</strong></td><td>{esc(e["start"])} → {esc(e["end"])}</td>'
+                        f'<td class="num"><span class="{"pos" if e["port_ret_pct"]>=0 else "neg"}">{e["port_ret_pct"]:+.2f}%</span></td>'
+                        f'<td class="num"><span class="{"pos" if e["nifty_ret_pct"]>=0 else "neg"}">{e["nifty_ret_pct"]:+.2f}%</span></td>'
+                        f'<td class="num neg">{e["port_maxdd_pct"]:.2f}%</td><td class="num neg">{e["nifty_maxdd_pct"]:.2f}%</td>'
+                        f'<td class="num"><span class="pill {"pill-g" if e["alpha_pct"]>=0 else "pill-r"}">{e["alpha_pct"]:+.2f}%</span></td></tr>'
+                        for e in eps
+                    )
+                    mm_ab = bench.get("midmonth_ablation", [])
+                    ab_rows = "".join(
+                        f'<tr><td><strong>{esc(a["rule"])}</strong></td><td class="num pos">{a["cagr_pct"]:+.2f}%</td>'
+                        f'<td class="num neg">{a["max_dd_pct"]:.2f}%</td><td class="num">{a["sharpe"]:.2f}</td>'
+                        f'<td class="num">{a["calmar"]:.2f}</td><td class="num">{a["worst_12m_pct"]:+.2f}%</td>'
+                        f'<td class="num">{a["mid_exits"]}</td><td><span class="pill pill-n">{esc(a["verdict"])}</span></td></tr>'
+                        for a in mm_ab
+                    )
+                    render_html(
+                        '<div class="aq-card" style="margin:12px 0 10px;"><div class="aq-card-hd"><span>Verified 5Y Market Crash &amp; Mid-Month Exit Stress Backtests (FPI 150)</span><span class="pill pill-g">ACTUAL BACKTEST DATA</span></div></div>'
+                        '<div class="aq-tbl-wrap" style="margin-bottom:12px;"><table class="aq-tbl"><thead><tr>'
+                        '<th>Market Episode</th><th>Window</th><th class="num">FPI 150 Port %</th><th class="num">NIFTY 50 %</th>'
+                        '<th class="num">Port MaxDD</th><th class="num">NIFTY MaxDD</th><th class="num">Alpha</th>'
+                        f'</tr></thead><tbody>{ep_rows}</tbody></table></div>'
+                        '<div class="aq-tbl-wrap"><table class="aq-tbl"><thead><tr>'
+                        '<th>Mid-Month Exit / Profit Rule Backtest (2022–2026)</th><th class="num">Post-Tax CAGR</th><th class="num">MaxDD</th>'
+                        '<th class="num">Sharpe</th><th class="num">Calmar</th><th class="num">Worst 12M</th><th class="num">Exits</th><th>Quant Verdict</th>'
+                        f'</tr></thead><tbody>{ab_rows}</tbody></table></div>'
+                    )
             elif s_lbl.startswith("Sectors"):
                 scards = []
                 for _, sr in sec_df.iterrows():

@@ -11,6 +11,7 @@ Provides zero-bloat backend helpers for:
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 import html
 import json
 import math
@@ -20,6 +21,7 @@ import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -51,6 +53,8 @@ from backtests.swing_momentum_5y_audit import CNC_PROFILE
 
 STRESS_JSON = ROOT / "backtests" / "stress_benchmarks.json"
 CLIENT_BASKETS_JSON = ROOT / "backtests" / "client_baskets.json"
+DAILY_NEWS_LOG_JSON = ROOT / "backtests" / "daily_news_log.json"
+IST_TZ = ZoneInfo("Asia/Kolkata")
 
 _STOCK_NEWS_ALIAS = {
     "DIVISLAB": ("divi", "divis"),
@@ -64,15 +68,16 @@ _STOCK_NEWS_ALIAS = {
 }
 
 _RED_NEWS_KW = (
-    "asm-i", "asm action", "esm", "sebi", "show cause", "gst order", "tax demand",
-    "raid", "fraud", "cancel", "cancelled", "jv", "termination", "resign", "penalty",
+    "asm-i", "asm action", "esm", "sebi ban", "sebi bars", "sebi notice", "sebi action",
+    "sebi penalty", "sebi fine", "sebi probe", "sebi crackdown", "show cause", "gst order", "tax demand",
+    "raid", "fraud", "cancel", "cancelled", "jv termination", "termination", "resign", "penalty",
     "probe", "plunge", "crash", "slump", "tumble", "downgrade", "miss", "observation",
     "form 483", "warning", "ban", "banned", "default", "recall", "fire",
 )
 _RED_NEWS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _RED_NEWS_KW) + r")\b")
 _WIRE_POS_RE = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in (
     "order", "orders", "contract", "win", "wins", "award", "approval", "approved",
-    "cleared", "rally", "rallies", "surge", "surges", "jump", "jumps", "gain", "gains",
+    "cleared", "clears", "rally", "rallies", "surge", "surges", "jump", "jumps", "gain", "gains",
     "rise", "rises", "higher", "upgrade", "beat", "beats", "profit", "profits",
     "dividend", "bonus", "split", "buyback", "rebound", "record high", "new high",
     "f&o segment", "bullish", "boost", "strong", "outperform", "upside", "inflow",
@@ -214,6 +219,29 @@ def _classify_wire_impact(low: str, pos_hit: bool, neg_hit: bool) -> str:
     return f"{scope} · {dir_txt}"
 
 
+_DEDUP_STOP = {"the", "and", "for", "with", "amid", "after", "from", "into", "over", "says", "here", "news", "today", "shares", "stock", "stocks", "market", "india", "indian"}
+
+
+def _news_dedup_key(head: str) -> str:
+    words = [w for w in re.findall(r"[a-z0-9]+", head.lower()) if len(w) > 2 and w not in _DEDUP_STOP]
+    return " ".join(words[:5]) if words else re.sub(r"[^a-z0-9]+", "", head.lower())[:45]
+
+
+def _parse_rss_ist(pub_raw: str) -> tuple[str, str, str]:
+    """Return (Sort_ISO, Short_Time_IST, Date_YYYYMMDD) from RSS pubDate string."""
+    now_ist = ist_now()
+    if pub_raw:
+        try:
+            dt = parsedate_to_datetime(pub_raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=IST_TZ)
+            dt_ist = dt.astimezone(IST_TZ)
+            return dt_ist.isoformat(), dt_ist.strftime("%d-%b %H:%M"), dt_ist.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return now_ist.isoformat(), now_ist.strftime("%d-%b %H:%M"), now_ist.strftime("%Y-%m-%d")
+
+
 def _fetch_wire_url(url: str) -> list[dict]:
     rows: list[dict] = []
     try:
@@ -234,6 +262,7 @@ def _fetch_wire_url(url: str) -> list[dict]:
             if any(sk in low for sk in _WIRE_SKIP):
                 continue
             link = (it.findtext("link") or "").strip()
+            sort_iso, pub_short, pub_ymd = _parse_rss_ist((it.findtext("pubDate") or "").strip())
             pos_hit = bool(_WIRE_POS_RE.search(low))
             neg_hit = bool(_WIRE_NEG_RE.search(low))
             if pos_hit and neg_hit:
@@ -245,28 +274,84 @@ def _fetch_wire_url(url: str) -> list[dict]:
             else:
                 tag, sev = "● NEUTRAL", "pill-n"
             impact = _classify_wire_impact(low, pos_hit, neg_hit)
-            rows.append({"Title": head, "Source": src[:22], "Link": link, "Tag": tag, "Severity": sev, "Impact": impact})
-            if len(rows) >= 10:
+            rows.append({
+                "Title": head,
+                "Source": src[:22],
+                "Link": link,
+                "Tag": tag,
+                "Severity": sev,
+                "Impact": impact,
+                "Pub_IST": pub_short,
+                "Pub_YMD": pub_ymd,
+                "Sort_TS": sort_iso,
+            })
+            if len(rows) >= 12:
                 break
     except Exception:
         pass
     return rows
 
 
+def record_daily_news_log(items: list[dict], day_str: str | None = None) -> list[dict]:
+    """Append deduplicated headlines into daily_news_log.json for the active IST date and prune older dates."""
+    today_s = day_str or ist_now().strftime("%Y-%m-%d")
+    now_hm = ist_now().strftime("%H:%M IST")
+    existing: dict[str, dict] = {}
+    if DAILY_NEWS_LOG_JSON.exists():
+        try:
+            raw = json.loads(DAILY_NEWS_LOG_JSON.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("date") == today_s:
+                for row in raw.get("items", []):
+                    k = _news_dedup_key(row.get("Title", ""))
+                    if k:
+                        existing[k] = row
+        except Exception:
+            pass
+
+    for r in items:
+        k = _news_dedup_key(r.get("Title", ""))
+        if not k:
+            continue
+        if k not in existing:
+            existing[k] = {**r, "Logged_IST": now_hm}
+
+    merged = sorted(existing.values(), key=lambda x: str(x.get("Sort_TS", "")), reverse=True)[:120]
+    try:
+        DAILY_NEWS_LOG_JSON.write_text(json.dumps({"date": today_s, "updated_ist": now_hm, "items": merged}, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return merged
+
+
+def load_daily_news_log(day_str: str | None = None) -> dict:
+    """Load today's archived headlines (all unique wire items logged today in IST)."""
+    today_s = day_str or ist_now().strftime("%Y-%m-%d")
+    if DAILY_NEWS_LOG_JSON.exists():
+        try:
+            raw = json.loads(DAILY_NEWS_LOG_JSON.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("date") == today_s:
+                return raw
+        except Exception:
+            pass
+    return {"date": today_s, "updated_ist": ist_now().strftime("%H:%M IST"), "items": []}
+
+
 def fetch_market_wire_news(limit: int = 18) -> list[dict]:
-    """Fetch Indian business wire headlines from verified financial sources with Sentiment + Impact."""
+    """Fetch Indian business wire headlines from verified financial sources with Sentiment + Impact + IST log."""
     seen: set[str] = set()
     merged: list[dict] = []
     with ThreadPoolExecutor(max_workers=len(_WIRE_FEEDS)) as ex:
         for chunk in ex.map(_fetch_wire_url, _WIRE_FEEDS):
             for r in chunk:
-                key = r["Title"][:48].lower()
-                if key not in seen:
+                key = _news_dedup_key(r["Title"])
+                if key and key not in seen:
                     seen.add(key)
                     merged.append(r)
-    order = {"▼ NEGATIVE": 0, "▲ POSITIVE": 1, "◆ MIXED": 2, "● NEUTRAL": 3}
-    merged.sort(key=lambda x: order.get(x["Tag"], 4))
-    return merged[:limit]
+    merged.sort(key=lambda x: str(x.get("Sort_TS", "")), reverse=True)
+    top = merged[:limit]
+    if top:
+        record_daily_news_log(merged)
+    return top
 
 
 def compute_macro_tail_hedge(cash_nav_inr: float, port_beta: float, nifty_spot: float, nifty_lot: int = 65) -> dict:
@@ -1117,6 +1202,176 @@ def record_client_cashflow(
         "twrr_pct": round((new_locked_factor - 1.0) * 100.0, 2),
         "net_invested_inr": new_net_inv,
         "new_idle_inr": new_idle,
+        "sync": sync,
+    }
+
+
+def create_manual_client(
+    client_name: str,
+    starting_cash_inr: float = 500000.0,
+    opt_capital_inr: float = 0.0,
+    telegram_alerts: bool = True,
+    sync_github: bool = True,
+) -> dict:
+    """Create a fresh client manual ledger with idle cash ready for Buy/Sell/Import."""
+    cname = client_name.strip()
+    if not cname:
+        return {"ok": False, "msg": "Client Name likhein."}
+    cid = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or f"client-{len(load_client_baskets()) + 1}"
+    roster = load_client_baskets()
+    if any(c.get("id") == cid for c in roster):
+        return {"ok": False, "msg": f"Client '{cname}' pehle se saved hai. Upar dropdown se select karein."}
+    cap_f = round(max(1000.0, float(starting_cash_inr)), 2)
+    today_s = ist_today().strftime("%Y-%m-%d")
+    rec = {
+        "id": cid,
+        "name": cname,
+        "mode": "Manual Desk",
+        "cash_capital_inr": cap_f,
+        "net_invested_inr": cap_f,
+        "twrr_locked_factor": 1.0,
+        "last_cf_nav_inr": cap_f,
+        "cashflows": [{"date": today_s, "type": "INIT", "amount_inr": cap_f}],
+        "opt_capital_inr": round(max(0.0, float(opt_capital_inr)), 2),
+        "unallocated_cash_inr": cap_f,
+        "charges_inr": 0.0,
+        "as_of": today_s,
+        "saved_ist": ist_now().strftime("%Y-%m-%d %H:%M IST"),
+        "telegram_alerts": bool(telegram_alerts),
+        "holdings": [],
+        "trade_log": [],
+    }
+    roster.append(rec)
+    raw_txt = json.dumps(roster, indent=2)
+    CLIENT_BASKETS_JSON.write_text(raw_txt, encoding="utf-8")
+    sync = save_repo_file("backtests/client_baskets.json", raw_txt, f"Create manual client: {cname}") if sync_github else {"status": "LOCAL"}
+    return {"ok": True, "record": rec, "sync": sync}
+
+
+def apply_manual_client_trade(
+    client_id: str,
+    side: str,
+    symbol: str,
+    qty: int,
+    price_inr: float = 0.0,
+    note: str = "Manual Advisor Entry",
+    sync_github: bool = True,
+) -> dict:
+    """Execute a clean manual BUY / SELL / IMPORT_HOLD on a saved client ledger with discount CNC fees."""
+    sym = str(symbol or "").strip().upper().replace(".NS", "")
+    q = int(qty)
+    act = str(side).upper().strip()
+    if not sym:
+        return {"ok": False, "msg": "Valid NSE stock symbol dalein (e.g. HDFCBANK)."}
+    if q <= 0:
+        return {"ok": False, "msg": "Quantity 0 se zyada honi chahiye."}
+    if act not in ("BUY", "SELL", "IMPORT_HOLD"):
+        return {"ok": False, "msg": f"Unsupported action: {act}"}
+
+    roster = load_client_baskets()
+    target = next((c for c in roster if c.get("id") == client_id), None)
+    if not target:
+        return {"ok": False, "msg": "Selected client roster mein nahi mila."}
+
+    px = float(price_inr or 0.0)
+    if px <= 0.0:
+        try:
+            q_df = fetch_latest_closes([sym])
+            if sym in q_df and not q_df[sym].dropna().empty:
+                px = float(q_df[sym].dropna().iloc[-1])
+        except Exception:
+            px = 0.0
+    if px <= 0.0 or math.isnan(px):
+        return {"ok": False, "msg": f"{sym} ka live LTP nahi mila — exact Trade Price ₹ enter karein."}
+    px = round(px, 2)
+
+    gross = round(q * px, 2)
+    held_list = list(target.get("holdings") or [])
+    h_idx = next((i for i, h in enumerate(held_list) if str(h.get("Symbol", "")).upper() == sym), None)
+    idle_cash = float(target.get("unallocated_cash_inr", 0.0))
+    fee = 0.0
+    realized = 0.0
+
+    if act == "BUY":
+        fee = round(float(CNC_PROFILE.compute_leg_cost(gross, "buy")["total"]), 2)
+        total_out = round(gross + fee, 2)
+        if total_out > idle_cash + 1.0:
+            return {
+                "ok": False,
+                "msg": f"Idle Cash ₹{idle_cash:,.2f} kam hai (Order + Fee = ₹{total_out:,.2f}). Pehle Cash Deposit add karein ya Qty kam karein.",
+            }
+        idle_cash = round(idle_cash - total_out, 2)
+        if h_idx is not None:
+            old_q = int(held_list[h_idx]["Qty"])
+            old_px = float(held_list[h_idx]["Entry_Price"])
+            new_q = old_q + q
+            new_avg = round(((old_q * old_px) + (q * px)) / new_q, 2)
+            held_list[h_idx]["Qty"] = new_q
+            held_list[h_idx]["Entry_Price"] = new_avg
+        else:
+            held_list.append({"Symbol": sym, "Industry": "Manual / Equity", "Qty": q, "Entry_Price": px})
+
+    elif act == "SELL":
+        if h_idx is None:
+            return {"ok": False, "msg": f"{sym} client holdings mein nahi hai."}
+        old_q = int(held_list[h_idx]["Qty"])
+        if q > old_q:
+            return {"ok": False, "msg": f"Sirf {old_q} shares hold hain — {q} sell nahi ho sakte."}
+        old_px = float(held_list[h_idx]["Entry_Price"])
+        fee = round(float(CNC_PROFILE.compute_leg_cost(gross, "sell")["total"]) + CDSL_DP_CHARGE_INR, 2)
+        net_in = round(gross - fee, 2)
+        realized = round(net_in - (q * old_px), 2)
+        idle_cash = round(idle_cash + net_in, 2)
+        rem_q = old_q - q
+        if rem_q <= 0:
+            held_list.pop(h_idx)
+        else:
+            held_list[h_idx]["Qty"] = rem_q
+
+    else:  # IMPORT_HOLD (existing external holding imported without debiting idle cash)
+        if h_idx is not None:
+            old_q = int(held_list[h_idx]["Qty"])
+            old_px = float(held_list[h_idx]["Entry_Price"])
+            new_q = old_q + q
+            held_list[h_idx]["Qty"] = new_q
+            held_list[h_idx]["Entry_Price"] = round(((old_q * old_px) + (q * px)) / new_q, 2)
+        else:
+            held_list.append({"Symbol": sym, "Industry": "Imported Holding", "Qty": q, "Entry_Price": px})
+        target["net_invested_inr"] = round(float(target.get("net_invested_inr", target.get("cash_capital_inr", 0.0))) + gross, 2)
+        target["cash_capital_inr"] = target["net_invested_inr"]
+        target["last_cf_nav_inr"] = round(float(target.get("last_cf_nav_inr", 0.0)) + gross, 2)
+
+    tlog = list(target.get("trade_log") or [])
+    tlog.append({
+        "Timestamp_IST": ist_now().strftime("%Y-%m-%d %H:%M IST"),
+        "Side": act,
+        "Symbol": sym,
+        "Qty": q,
+        "Price_INR": px,
+        "Charges_INR": fee,
+        "Gross_INR": gross,
+        "Realized_INR": realized,
+        "Note": note,
+    })
+
+    target["holdings"] = held_list
+    target["unallocated_cash_inr"] = idle_cash
+    target["charges_inr"] = round(float(target.get("charges_inr", 0.0)) + fee, 2)
+    target["trade_log"] = tlog[-100:]
+    target["saved_ist"] = ist_now().strftime("%Y-%m-%d %H:%M IST")
+
+    raw_txt = json.dumps(roster, indent=2)
+    CLIENT_BASKETS_JSON.write_text(raw_txt, encoding="utf-8")
+    sync = save_repo_file("backtests/client_baskets.json", raw_txt, f"Manual client trade {act} {sym} x{q} ({target['name']})") if sync_github else {"status": "LOCAL"}
+    return {
+        "ok": True,
+        "client": target["name"],
+        "side": act,
+        "symbol": sym,
+        "qty": q,
+        "price_inr": px,
+        "fee_inr": fee,
+        "idle_cash_inr": idle_cash,
         "sync": sync,
     }
 
