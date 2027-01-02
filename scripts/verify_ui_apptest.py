@@ -110,11 +110,13 @@ def run_apptest_walkthrough() -> None:
             _pick_group(at, "aq_cli_sub", _find_opt(at, "aq_cli_sub", "2."), "Client -> Manual Manager")
             _pick_group(at, "aq_cli_sub", _find_opt(at, "aq_cli_sub", "3."), "Client -> All Clients & 5Y Proof")
 
-    # Portfolio -> Options (0% Naked) -> Standard + Tail-Hedge + Open + Rules
+    # Portfolio -> Options (0% Naked) -> Bull Put + Tail-Hedge + Open/Closed + Rules
     _pick_group(at, "aq_asset_pill", "Options (0% Naked)", "Portfolio -> Options")
+    at.selectbox(key="aq_opt_hmode").set_value("Bull Put Spread (Bullish Hedge)").run()
+    _assert_clean(at, "Options Bull Put")
     at.selectbox(key="aq_opt_hmode").set_value("Tail-Hedge Defense (Put Debit Spread)").run()
     _assert_clean(at, "Options Tail-Hedge")
-    for sub_pre in ("Open Option Positions", "Option Rules"):
+    for sub_pre in ("2. Open & Closed", "3. Rules & Charges"):
         target = _find_opt(at, "aq_opt_sub_pill", sub_pre)
         _pick_group(at, "aq_opt_sub_pill", target, f"Options -> {sub_pre}")
 

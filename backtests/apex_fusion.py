@@ -435,8 +435,27 @@ def _bs_vec(spot: np.ndarray, strike: float, t_years: float, vol: float, kind: s
     return np.maximum(0.0, disc * _norm_cdf_vec(-d2) - s * _norm_cdf_vec(-d1))
 
 
+def _solve_leg_iv(spot0: float, strike: float, t_years: float, mkt_prem: float, kind: str, fallback_vol: float) -> float:
+    """Solve implied volatility anchored to the leg's live market premium so t=0 MTM starts exact."""
+    if t_years <= 1e-5 or mkt_prem <= 0.05 or spot0 <= 0:
+        return fallback_vol
+    k_s = np.asarray([float(spot0)], dtype=float)
+    intr = max(0.0, spot0 - strike) if kind == "CE" else max(0.0, strike - spot0)
+    if mkt_prem <= intr + 0.05:
+        return max(0.06, fallback_vol)
+    lo, hi = 0.05, 1.25
+    for _ in range(14):
+        mid = 0.5 * (lo + hi)
+        val = float(_bs_vec(k_s, strike, t_years, mid, kind)[0])
+        if val < mkt_prem:
+            lo = mid
+        else:
+            hi = mid
+    return round(0.5 * (lo + hi), 4)
+
+
 def run_option_time_machine(symbol: str, plan: dict, n_sims: int = 10000, seed: int = 19) -> dict:
-    """Replay 10,000 Monte Carlo paths + past 1Y rolling sessions before risking capital."""
+    """Replay 10,000 Monte Carlo paths + past 1Y rolling sessions using calibrated leg IV & true expiry DTE."""
     sym = str(symbol).strip().upper()
     legs = (plan or {}).get("legs") or []
     spot0 = float((plan or {}).get("spot") or 0.0)
@@ -460,8 +479,20 @@ def run_option_time_machine(symbol: str, plan: dict, n_sims: int = 10000, seed: 
         return {"ok": False, "reason": f"Need >=35 sessions for {sym} replay (got {len(closes)})."}
 
     log_rets = np.diff(np.log(closes))
+    from backtests.nse_calendar import count_trading_days_between, ist_today as _ist_today_tm
     steps = max(1, int(plan.get("trading_dte", plan.get("dte", 5))))
-    vol = max(0.08, float(plan.get("vix", 14.0)) / 100.0)
+    if plan.get("chain_expiry"):
+        try:
+            exp_dt = datetime.strptime(str(plan["chain_expiry"])[:10], "%Y-%m-%d").date()
+            steps = max(1, int(count_trading_days_between(_ist_today_tm(), exp_dt)))
+        except Exception:
+            pass
+    base_vol = max(0.08, float(plan.get("vix", 14.0)) / 100.0)
+    t0_yr = max(1, steps) / 252.0
+    leg_ivs = [
+        _solve_leg_iv(spot0, float(lg["Strike"]), t0_yr, float(lg["Prem"]), str(lg["Kind"]).upper(), base_vol)
+        for lg in legs
+    ]
     entry_cost = float(plan.get("entry_costs_inr", 0.0))
     sl_cap = abs(float(plan.get("sl_trigger_inr", 0.0)))
 
@@ -476,8 +507,8 @@ def run_option_time_machine(symbol: str, plan: dict, n_sims: int = 10000, seed: 
         s_step = spot_paths[:, step_i]
         t_rem = max(0.0, (steps - 1 - step_i) / 252.0)
         mtm = np.full(int(n_sims), -entry_cost, dtype=float)
-        for lg in legs:
-            val_t = _bs_vec(s_step, float(lg["Strike"]), t_rem, vol, str(lg["Kind"]).upper())
+        for lg, iv_leg in zip(legs, leg_ivs):
+            val_t = _bs_vec(s_step, float(lg["Strike"]), t_rem, iv_leg, str(lg["Kind"]).upper())
             diff = (val_t - float(lg["Prem"])) if lg["Side"] == "BUY" else (float(lg["Prem"]) - val_t)
             mtm += diff * float(lg["Qty"])
 

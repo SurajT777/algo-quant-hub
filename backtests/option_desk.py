@@ -31,6 +31,7 @@ from backtests.angel_connector import (
     fetch_angel_option_chain_safe,
     fetch_angel_specific_option_legs,
     is_angel_configured,
+    prepare_angel_option_orders,
 )
 from backtests.cloud_state import save_repo_file
 from backtests.fyers_connector import fetch_fyers_option_chain_safe
@@ -196,7 +197,7 @@ def _round_strike(px: float, step: float) -> float:
     return round(px / step) * step
 
 
-def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bool = False) -> dict:
+def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bool = False, strategy_override: str = "AUTO") -> dict:
     """Compute live indicators, regime, and strictly-hedged spread legs (0% Naked or Tail Debit Shield)."""
     lots = fetch_all_nse_lot_sizes()
     lot_size = lots.get(symbol, FALLBACK_INDEX_LOTS.get(symbol, 50))
@@ -263,11 +264,29 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
         except Exception:
             pass
 
-    # Event & NSE Holiday Guard (Budget, RBI MPC, US Fed FOMC, NSE closures + Stock Earnings/Corp Actions)
-    ev_risk = assess_option_event_risk(start_d=ist_today(), cal_dte=dte)
+    # Chain priority FIRST so actual expiry date drives trading DTE, expected move & event guard!
+    chain_res = fetch_angel_option_chain_safe(symbol, spot=spot, dte=dte, strikecount=12)
+    if not chain_res.get("ok"):
+        chain_res = fetch_fyers_option_chain_safe(symbol, strikecount=12)
+
+    strike_quotes = chain_res.get("strike_quotes", {}) if chain_res.get("ok") else {}
+    angel_exp = chain_res.get("expiry", "") if chain_res.get("mode") == "ANGEL_LIVE" else ""
+    if chain_res.get("ok") and chain_res.get("lot_size"):
+        lot_size = int(chain_res["lot_size"])
+
+    eff_cal_dte = int(dte)
+    if angel_exp:
+        try:
+            exp_dt = datetime.strptime(angel_exp[:10], "%Y-%m-%d").date()
+            eff_cal_dte = max(1, (exp_dt - ist_today()).days)
+        except Exception:
+            pass
+
+    # Event & NSE Holiday Guard synchronized to real contract expiry
+    ev_risk = assess_option_event_risk(start_d=ist_today(), cal_dte=eff_cal_dte)
     stock_ev = {"high_blocks": [], "cautions": [], "upcoming": [], "sources": []}
     if not is_index:
-        stock_ev = assess_stock_corporate_events(symbol, start_d=ist_today(), cal_dte=dte)
+        stock_ev = assess_stock_corporate_events(symbol, start_d=ist_today(), cal_dte=eff_cal_dte)
         if stock_ev["high_blocks"]:
             ev_risk["events_in_window"].extend(stock_ev["high_blocks"])
             ev_risk["level"] = "HIGH_BLOCK"
@@ -280,18 +299,36 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
             ev_risk["action"] = "CORP ACTION CAUTION: Max 50% Size OR Widen Strikes (+0.25σ)"
     ev_risk["stock_upcoming"] = stock_ev["upcoming"]
     ev_risk["stock_sources"] = stock_ev["sources"]
-    trading_dte = ev_risk["trading_dte"]
+    if angel_exp:
+        try:
+            exp_dt = datetime.strptime(angel_exp[:10], "%Y-%m-%d").date()
+            trading_dte = max(1, int(count_trading_days_between(ist_today(), exp_dt)))
+        except Exception:
+            trading_dte = ev_risk["trading_dte"]
+    else:
+        trading_dte = ev_risk["trading_dte"]
 
-    # Regime classification matching our 6Y audited system + Event Spike Guard / Tail-Hedge Defense
-    if tail_hedge:
+    # Regime classification matching our 6Y audited system + Event Spike Guard + Optional Manual Strategy View (0% Naked always)
+    ov = str(strategy_override or "AUTO").upper()
+    if tail_hedge or ov == "TAIL_HEDGE":
+        tail_hedge = True
         regime = "TAIL HEDGE DEFENSE (PORTFOLIO SHIELD)"
         strategy_name = "Put Debit Spread (Tail Shield)"
     elif ev_risk["level"] == "HIGH_BLOCK":
         regime = "EVENT BLOCKED (STAY FLAT)"
         strategy_name = "NO TRADE — Major Event Guard (Stay Flat)"
-    elif vix_now >= 22.0:
+    elif vix_now >= 22.0 and ov == "AUTO":
         regime = "HIGH-VIX PANIC (CASH)"
         strategy_name = "NO TRADE — Stay Flat (VIX >= 22)"
+    elif ov == "BULL_PUT":
+        regime = "BULLISH OVERRIDE (MANUAL)"
+        strategy_name = "Bull Put Spread (100% Hedged)"
+    elif ov == "BEAR_CALL":
+        regime = "BEARISH OVERRIDE (MANUAL)"
+        strategy_name = "Bear Call Spread (100% Hedged)"
+    elif ov == "IRON_CONDOR":
+        regime = "SIDEWAYS OVERRIDE (MANUAL)"
+        strategy_name = "Iron Condor (100% Hedged)"
     elif spot > emas[50] and spot > emas[200] and st_bull and adx_now >= 18.0:
         regime = "BULLISH TREND"
         strategy_name = "Bull Put Spread (100% Hedged)"
@@ -302,8 +339,7 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
         regime = "SIDEWAYS CONSOLIDATION"
         strategy_name = "Iron Condor (100% Hedged)"
 
-    # Expected Move & Strikes using true holiday-adjusted TRADING DTE
-    # For single stocks (e.g. LAURUSLABS), use max(India VIX, Stock 63D Realized Vol) instead of low index VIX!
+    # Expected Move & Strikes calibrated to ACTUAL trading_dte
     t_yr = max(1, trading_dte) / 252.0
     eff_vol = vix_now / 100.0
     if not is_index:
@@ -320,17 +356,7 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
     event_cushion = 0.25 if ev_risk["level"] == "ELEVATED_CAUTION" else 0.0
 
     step = 100.0 if ("BANK" in symbol or "SENSEX" in symbol) else (50.0 if is_index else max(5.0, round(spot * 0.01 / 5.0) * 5.0))
-    wing = 6 * step  # 300pt on NIFTY, 600pt on BANKNIFTY/SENSEX
-
-    # Chain priority: Angel One SmartAPI Live -> FYERS v3 -> NSE Web / VPVR Proxy
-    chain_res = fetch_angel_option_chain_safe(symbol, spot=spot, dte=dte, strikecount=11)
-    if not chain_res.get("ok"):
-        chain_res = fetch_fyers_option_chain_safe(symbol, strikecount=12)
-
-    strike_quotes = chain_res.get("strike_quotes", {}) if chain_res.get("ok") else {}
-    angel_exp = chain_res.get("expiry", "") if chain_res.get("mode") == "ANGEL_LIVE" else ""
-    if chain_res.get("ok") and chain_res.get("lot_size"):
-        lot_size = int(chain_res["lot_size"])
+    wing = 4 * step  # Balanced 200pt wing on NIFTY, 400pt on BANKNIFTY/SENSEX (keeps R:R ~1:2.5 instead of 1:40!)
 
     if chain_res.get("ok"):
         src_lbl = "Angel SmartAPI Live" if chain_res["mode"] == "ANGEL_LIVE" else "FYERS Live"
@@ -346,13 +372,13 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
 
     def _bound_oi_put(base_k: float) -> float:
         pw = oi_info.get("put_wall")
-        if pw and pw < spot and pw >= base_k - 0.45 * exp_move:
+        if pw and spot - 2 * step >= float(pw) >= base_k - 0.35 * exp_move:
             return min(base_k, float(pw))
         return base_k
 
     def _bound_oi_call(base_k: float) -> float:
         cw = oi_info.get("call_wall")
-        if cw and cw > spot and cw <= base_k + 0.45 * exp_move:
+        if cw and spot + 2 * step <= float(cw) <= base_k + 0.35 * exp_move:
             return max(base_k, float(cw))
         return base_k
 
@@ -362,48 +388,65 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
             return float(q["ltp"])
         return bs_price(spot, strike, t_yr, iv_dec * iv_mult, kind)
 
-    leg_specs: list[tuple[str, str, str, float, float, str]] = []
-    if "Put Debit Spread" in strategy_name:
-        k_b = _round_strike(spot, step)
-        k_s = _bound_oi_put(k_b - wing)
-        leg_specs = [
-            ("Long ATM Put (Shield)", "PE", "BUY", k_b, 1.02, "Crash Protection Buyer"),
-            ("Short OTM Put (Cost Cap)", "PE", "SELL", k_s, 1.08, "Reduces Debit Cost"),
-        ]
-    elif "Bull Put" in strategy_name:
-        k_s = _bound_oi_put(_round_strike(spot - (0.70 + event_cushion) * exp_move, step))
-        k_l = k_s - wing
-        leg_specs = [
-            ("Short Put (Credit)", "PE", "SELL", k_s, 1.05, "Income Seller"),
-            ("Long Hedge Put", "PE", "BUY", k_l, 1.12, "Mandatory Tail Hedge"),
-        ]
-    elif "Bear Call" in strategy_name:
-        k_s = _bound_oi_call(_round_strike(spot + (0.70 + event_cushion) * exp_move, step))
-        k_l = k_s + wing
-        leg_specs = [
-            ("Short Call (Credit)", "CE", "SELL", k_s, 0.98, "Income Seller"),
-            ("Long Hedge Call", "CE", "BUY", k_l, 1.04, "Mandatory Tail Hedge"),
-        ]
-    elif "Iron Condor" in strategy_name:
-        k_sp = _bound_oi_put(_round_strike(spot - (1.05 + event_cushion) * exp_move, step))
-        k_sc = _bound_oi_call(_round_strike(spot + (1.05 + event_cushion) * exp_move, step))
-        leg_specs = [
-            ("Short Put (Credit)", "PE", "SELL", k_sp, 1.06, "Put Credit Wall"),
-            ("Long Hedge Put", "PE", "BUY", k_sp - wing, 1.14, "Mandatory Put Wing"),
-            ("Short Call (Credit)", "CE", "SELL", k_sc, 0.98, "Call Credit Wall"),
-            ("Long Hedge Call", "CE", "BUY", k_sc + wing, 1.05, "Mandatory Call Wing"),
-        ]
+    def _build_specs(shift_steps: int = 0) -> list[tuple[str, str, str, float, float, str]]:
+        specs: list[tuple[str, str, str, float, float, str]] = []
+        if "Put Debit Spread" in strategy_name:
+            k_b = _round_strike(spot, step)
+            k_s = k_b - wing
+            specs = [
+                ("Long ATM Put (Shield)", "PE", "BUY", k_b, 1.02, "Crash Protection Buyer"),
+                ("Short OTM Put (Cost Cap)", "PE", "SELL", k_s, 1.08, "Reduces Debit Cost"),
+            ]
+        elif "Bull Put" in strategy_name:
+            raw_p = _round_strike(spot - max(2.0 * step, (0.58 + event_cushion) * exp_move), step)
+            k_s = min(_round_strike(spot - 2.0 * step, step), _bound_oi_put(raw_p) + shift_steps * step)
+            k_l = k_s - wing
+            specs = [
+                ("Short Put (Credit)", "PE", "SELL", k_s, 1.05, "Income Seller"),
+                ("Long Hedge Put", "PE", "BUY", k_l, 1.12, "Mandatory Tail Hedge"),
+            ]
+        elif "Bear Call" in strategy_name:
+            raw_c = _round_strike(spot + max(2.0 * step, (0.58 + event_cushion) * exp_move), step)
+            k_s = max(_round_strike(spot + 2.0 * step, step), _bound_oi_call(raw_c) - shift_steps * step)
+            k_l = k_s + wing
+            specs = [
+                ("Short Call (Credit)", "CE", "SELL", k_s, 0.98, "Income Seller"),
+                ("Long Hedge Call", "CE", "BUY", k_l, 1.04, "Mandatory Tail Hedge"),
+            ]
+        elif "Iron Condor" in strategy_name:
+            off_pts = max(3.0 * step, (0.82 + event_cushion) * exp_move)
+            k_sp = min(_round_strike(spot - 2.0 * step, step), _bound_oi_put(_round_strike(spot - off_pts, step)) + shift_steps * step)
+            k_sc = max(_round_strike(spot + 2.0 * step, step), _bound_oi_call(_round_strike(spot + off_pts, step)) - shift_steps * step)
+            specs = [
+                ("Short Put (Credit)", "PE", "SELL", k_sp, 1.06, "Put Credit Wall"),
+                ("Long Hedge Put", "PE", "BUY", k_sp - wing, 1.14, "Mandatory Put Wing"),
+                ("Short Call (Credit)", "CE", "SELL", k_sc, 0.98, "Call Credit Wall"),
+                ("Long Hedge Call", "CE", "BUY", k_sc + wing, 1.05, "Mandatory Call Wing"),
+            ]
+        return specs
 
-    # Fetch any missing outer hedge wing legs directly from Angel so ALL legs use live bid/ask/LTP
-    if angel_exp and leg_specs:
-        missing = [(k, kd) for _, kd, _, k, _, _ in leg_specs if (float(k), kd) not in strike_quotes]
-        if missing:
-            strike_quotes.update(fetch_angel_specific_option_legs(symbol, angel_exp, missing))
-
-    legs = [
-        {"Leg": lbl, "Kind": kd, "Side": sd, "Strike": k, "Prem": _px(k, kd, iv_m), "Role": role}
-        for lbl, kd, sd, k, iv_m, role in leg_specs
-    ]
+    # Auto-calibrate credit yield: ensure at least 16% of wing width (healthy ~1:3 to 1:5 Risk:Reward, never penny junk)
+    best_specs: list[tuple[str, str, str, float, float, str]] = []
+    legs: list[dict] = []
+    for sh in (0, 1, 2, 3):
+        cand_specs = _build_specs(sh)
+        if not cand_specs:
+            best_specs = []
+            legs = []
+            break
+        if angel_exp:
+            missing = [(k, kd) for _, kd, _, k, _, _ in cand_specs if (float(k), kd) not in strike_quotes]
+            if missing:
+                strike_quotes.update(fetch_angel_specific_option_legs(symbol, angel_exp, missing))
+        cand_legs = [
+            {"Leg": lbl, "Kind": kd, "Side": sd, "Strike": k, "Prem": _px(k, kd, iv_m), "Role": role}
+            for lbl, kd, sd, k, iv_m, role in cand_specs
+        ]
+        cand_cr = sum(lg["Prem"] if lg["Side"] == "SELL" else -lg["Prem"] for lg in cand_legs)
+        best_specs = cand_specs
+        legs = cand_legs
+        if tail_hedge or cand_cr >= (0.16 * wing):
+            break
 
     net_credit_pts = sum(lg["Prem"] if lg["Side"] == "SELL" else -lg["Prem"] for lg in legs)
     net_credit_inr = round(net_credit_pts * lot_size, 2)
@@ -414,10 +457,19 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
         max_loss_inr = round(debit_pts * lot_size, 2)
         max_profit_inr = round(max(0.0, (spread_w - debit_pts) * lot_size), 2)
         sl_trigger_inr = round(0.60 * max_loss_inr, 2)
-    else:
-        max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2) if legs else 0.0
+        breakevens = [round(float(legs[0]["Strike"]) - debit_pts, 1)]
+    elif legs:
+        max_loss_inr = round(max(0.0, (wing - net_credit_pts) * lot_size), 2)
         max_profit_inr = max(0.0, net_credit_inr)
-        sl_trigger_inr = round(min(1.6 * net_credit_inr, max_loss_inr), 2) if legs else 0.0
+        sl_trigger_inr = round(min(1.6 * net_credit_inr, max_loss_inr), 2)
+        if "Iron Condor" in strategy_name and len(legs) == 4:
+            breakevens = [round(float(legs[0]["Strike"]) - net_credit_pts, 1), round(float(legs[2]["Strike"]) + net_credit_pts, 1)]
+        elif "Bull Put" in strategy_name:
+            breakevens = [round(float(legs[0]["Strike"]) - net_credit_pts, 1)]
+        else:
+            breakevens = [round(float(legs[0]["Strike"]) + net_credit_pts, 1)]
+    else:
+        max_loss_inr, max_profit_inr, sl_trigger_inr, breakevens = 0.0, 0.0, 0.0, []
 
     brk_tot, stt_tot, exch_tot, sebi_tot, stamp_tot, gst_tot, slip_tot = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for lg in legs:
@@ -521,6 +573,8 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
         "max_profit_inr": round(max_profit_inr, 2),
         "max_loss_inr": max_loss_inr,
         "sl_trigger_inr": sl_trigger_inr,
+        "breakevens": breakevens,
+        "risk_reward_ratio": round(max_loss_inr / max(1.0, max_profit_inr), 2) if (legs and max_profit_inr > 0) else 0.0,
         "entry_costs_inr": entry_costs_inr,
         "cost_breakdown": cost_breakdown,
         "why_reason": why_reason,
@@ -568,7 +622,13 @@ def execute_option_paper_trade(plan: dict, opt_pool_inr: float = 400_000.0) -> d
 
     now_ist = ist_now()
     entry_d = now_ist.date()
-    exp_d = entry_d + timedelta(days=int(plan.get("dte", 5)))
+    exp_str = str(plan.get("chain_expiry") or "")[:10]
+    try:
+        exp_d = datetime.strptime(exp_str, "%Y-%m-%d").date()
+        if exp_d < entry_d:
+            exp_d = entry_d + timedelta(days=int(plan.get("dte", 5)))
+    except Exception:
+        exp_d = entry_d + timedelta(days=int(plan.get("dte", 5)))
     tid = f"OPT-{now_ist.strftime('%Y%m%d-%H%M%S')}"
     new_row = {
         "Trade_ID": tid,
@@ -725,3 +785,34 @@ def close_option_paper_trade(trade_id: str, reason: str = "MANUAL_EXIT") -> dict
     df.loc[mask, "Realized_PnL_INR"] = net_val
     sync = save_repo_file("backtests/option_paper_ledger.csv", df.to_csv(index=False), f"Square off {trade_id} ({reason})")
     return {"ok": True, "trade_id": trade_id, "realized_inr": net_val, "sync": sync}
+
+
+def ensure_weekly_option_trade(symbol: str = "NIFTY", dte: int = 5, opt_pool_inr: float = 400_000.0) -> dict:
+    """Auto-enter 1 weekly hedged option spread when 0 OPEN exists and Time Machine edge >= 55%."""
+    df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame(columns=OPT_COLS)
+    if not df.empty and "Status" in df.columns:
+        has_open = df[(df["Status"] == "OPEN") & (df["Underlying"].astype(str) == str(symbol).upper())]
+        if not has_open.empty:
+            return {"executed": False, "reason": f"OPEN {symbol} trade already active ({has_open.iloc[0]['Trade_ID']})"}
+
+    plan = build_hedged_option_plan(symbol=symbol, dte=int(dte), tail_hedge=False)
+    ev_lvl = (plan.get("event_risk") or {}).get("level", "CLEAR")
+    if ev_lvl == "HIGH_BLOCK" or len(plan.get("legs") or []) not in (2, 4):
+        return {"executed": False, "reason": f"Blocked: {plan.get('strategy')} ({ev_lvl})"}
+    if float(plan.get("net_credit_inr", 0.0)) < 1200.0:
+        return {"executed": False, "reason": f"Credit ₹{plan.get('net_credit_inr', 0):,.0f} < ₹1,200 min R:R threshold"}
+
+    from backtests.apex_fusion import run_option_time_machine
+    tm = run_option_time_machine(symbol, plan, n_sims=4000, seed=19)
+    if not tm.get("ok") or float(tm.get("expiry_win_pct", 0.0)) < 55.0 or float(tm.get("expected_pnl_inr", 0.0)) <= 0:
+        return {"executed": False, "reason": f"Time Machine odds below edge ({tm.get('expiry_win_pct', '--')}% win, E[PnL]=₹{tm.get('expected_pnl_inr', '--')})"}
+
+    ex = execute_option_paper_trade(plan, opt_pool_inr=float(opt_pool_inr))
+    return {
+        "executed": bool(ex.get("ok")),
+        "trade_id": ex.get("trade_id"),
+        "reason": ex.get("msg", f"Executed {ex.get('trade_id')}"),
+        "win_pct": tm.get("expiry_win_pct"),
+        "plan": plan,
+        "sync": ex.get("sync"),
+    }

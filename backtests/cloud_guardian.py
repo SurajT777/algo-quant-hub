@@ -32,8 +32,8 @@ from backtests.institutional_suite import (
     format_clients_update_telegram,
     load_client_baskets,
 )
-from backtests.nse_calendar import ist_now, ist_today, sync_nse_holidays_from_live
-from backtests.option_desk import evaluate_open_option_positions
+from backtests.nse_calendar import is_nse_trading_day, ist_now, ist_today, sync_nse_holidays_from_live
+from backtests.option_desk import ensure_weekly_option_trade, evaluate_open_option_positions
 from backtests.paper_tracker import _load_meta, _save_meta, get_mtm_snapshot, preview_rebalance, rebalance_portfolio
 
 
@@ -98,6 +98,20 @@ def main() -> None:
     if opt_eval["closed_now"]:
         lines = [f"• {c['Underlying']} ({c['Trade_ID']}): {c['Status']} | Net ₹{c['Net_INR']:+,.2f}" for c in opt_eval["closed_now"]]
         _send_and_log("OPTION_SL_EXPIRY", "🛡️ Algo Quant Option SL / Expiry Alert\n" + "\n".join(lines))
+
+    # Weekly Hedged Options Auto-Entry (0% Naked): enters 1-lot weekly NIFTY spread when 0 OPEN & Edge > 55%
+    if "--no-auto-options" not in sys.argv and is_nse_trading_day(ist_today()) and (9, 25) <= (now_ist.hour, now_ist.minute) <= (15, 25):
+        auto_opt = ensure_weekly_option_trade("NIFTY", dte=5)
+        print("2b. Auto Weekly Option Desk:", auto_opt.get("reason", auto_opt.get("trade_id")))
+        if auto_opt.get("executed"):
+            pl_a = auto_opt.get("plan") or {}
+            legs_s = " | ".join(f"{l['Side']} {int(l['Strike'])}{l['Kind']}" for l in pl_a.get("legs", []))
+            _send_and_log(
+                "OPTION_AUTO_ENTRY",
+                f"🛡️ Weekly Hedged Option Paper Entry ({auto_opt['trade_id']} · 0% Naked)\n"
+                f"Strategy: {pl_a.get('strategy')} ({pl_a.get('chain_expiry')})\n"
+                f"Legs: {legs_s}\nCredit: ₹{pl_a.get('net_credit_inr', 0):,.0f} | Max Loss: -₹{pl_a.get('max_loss_inr', 0):,.0f} | Odds: {auto_opt.get('win_pct', '--')}%",
+            )
 
     snap = get_mtm_snapshot()
     print(

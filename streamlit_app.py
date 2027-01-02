@@ -98,6 +98,7 @@ from backtests.option_desk import (
     close_option_paper_trade,
     evaluate_open_option_positions,
     execute_option_paper_trade,
+    prepare_angel_option_orders,
 )
 from backtests.paper_tracker import preview_rebalance, rebalance_portfolio, refresh_fpi150_live_signals
 
@@ -770,8 +771,8 @@ def fetch_live_market(symbols: tuple[str, ...]) -> tuple[dict[str, tuple[str, fl
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def cached_opt_plan(sym: str, dte_val: int, tail_hedge: bool = False) -> dict:
-    return build_hedged_option_plan(sym, dte=dte_val, tail_hedge=tail_hedge)
+def cached_opt_plan(sym: str, dte_val: int, tail_hedge: bool = False, strat_ov: str = "AUTO") -> dict:
+    return build_hedged_option_plan(sym, dte=dte_val, tail_hedge=tail_hedge, strategy_override=strat_ov)
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -851,8 +852,8 @@ def cached_uoa_only(syms: tuple[str, ...]) -> list[dict]:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def cached_time_machine(sym: str, dte_val: int, tail_hedge: bool, spot_bkt: float) -> dict:
-    plan = build_hedged_option_plan(sym, dte=int(dte_val), tail_hedge=bool(tail_hedge))
+def cached_time_machine(sym: str, dte_val: int, tail_hedge: bool, spot_bkt: float, strat_ov: str = "AUTO") -> dict:
+    plan = build_hedged_option_plan(sym, dte=int(dte_val), tail_hedge=bool(tail_hedge), strategy_override=strat_ov)
     return run_option_time_machine(sym, plan, n_sims=10000, seed=19)
 
 
@@ -993,221 +994,271 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
     opt_cap = pools["options_hedged_inr"]
     opt_df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame()
     open_opt_cnt = int((opt_df["Status"] == "OPEN").sum()) if (not opt_df.empty and "Status" in opt_df.columns) else 0
+    closed_opt_cnt = int((opt_df["Status"] != "OPEN").sum()) if (not opt_df.empty and "Status" in opt_df.columns) else 0
 
     opt_sub = pill_selector(
         "OptSub",
-        ["Trade Setup (Signal Only)", f"Open Option Positions ({open_opt_cnt})", "Option Rules & Today's Charges"],
+        ["1. Trade Setup & Execution", f"2. Open & Closed Positions ({open_opt_cnt} Open / {closed_opt_cnt} Closed)", "3. Rules & Charges"],
         key="aq_opt_sub_pill",
         default_idx=0,
     )
 
-    oc1, oc2, oc3, _ = st.columns([1.8, 1.0, 2.0, 1.7], gap="small")
+    oc1, oc2, oc3, oc4 = st.columns([1.6, 0.9, 2.2, 0.8], gap="small")
     opt_choices = list(FALLBACK_INDEX_LOTS.keys()) + POPULAR_STOCK_OPTIONS
     with oc1:
-        opt_sym = st.selectbox("Underlying (Live NSE Lot Size)", opt_choices, index=0, key="aq_opt_sym")
+        opt_sym = st.selectbox("Underlying (Live Lot)", opt_choices, index=0, key="aq_opt_sym")
     with oc2:
-        opt_dte = st.selectbox("DTE (Days)", [3, 5, 7, 14], index=1, key="aq_opt_dte")
+        opt_dte = st.selectbox("DTE Window", [5, 7, 14, 3], index=0, key="aq_opt_dte")
     with oc3:
-        hedge_mode = st.selectbox("Desk Mode (0% Naked)", ["Auto Hedged Credit", "Tail-Hedge Defense (Put Debit Spread)"], index=0, key="aq_opt_hmode")
+        hmode_opts = [
+            "Auto Hedged Spread (Regime Based)",
+            "Bull Put Spread (Bullish Hedge)",
+            "Bear Call Spread (Bearish Hedge)",
+            "Iron Condor (Rangebound Hedge)",
+            "Tail-Hedge Defense (Put Debit Spread)",
+        ]
+        hedge_mode = st.selectbox("Strategy Mode (0% Naked)", hmode_opts, index=0, key="aq_opt_hmode")
+    with oc4:
+        opt_lots = st.number_input("Lots", min_value=1, max_value=10, step=1, value=1, key="num_opt_lots") if not is_client else 1
 
     use_tail = hedge_mode.startswith("Tail-Hedge")
-    op = cached_opt_plan(opt_sym, int(opt_dte), tail_hedge=use_tail)
+    ov_code = (
+        "TAIL_HEDGE" if use_tail
+        else ("BULL_PUT" if hedge_mode.startswith("Bull Put")
+              else ("BEAR_CALL" if hedge_mode.startswith("Bear Call")
+                    else ("IRON_CONDOR" if hedge_mode.startswith("Iron Condor") else "AUTO")))
+    )
+    op = cached_opt_plan(opt_sym, int(opt_dte), tail_hedge=use_tail, strat_ov=ov_code)
     ind = op["indicators"]
     oi = op["oi_walls"]
     au = op["audit_6y"]
     cb = op["cost_breakdown"]
     reg_pill = "pill-g" if "BULLISH" in op["regime"] else ("pill-r" if "BEARISH" in op["regime"] else "pill-a")
     settle_pill = "pill-g" if op["is_index"] else "pill-a"
-    free_opt_margin = max(0.0, opt_cap - op["est_margin_inr"])
+    free_opt_margin = max(0.0, opt_cap - op["est_margin_inr"] * int(opt_lots))
     vf = op.get("verifier", {})
     vf_ok = vf.get("mode") in ("ANGEL_LIVE", "FYERS_LIVE")
     vf_pill = "pill-g" if vf_ok else "pill-a"
-    vf_q = vf.get("quota", {})
-    vf_chip = f' · Quota {vf_q.get("used_today", 0)}/{vf_q.get("daily_cap", 4500)}' if vf.get("mode") == "FYERS_LIVE" else f' · {esc(vf.get("verified_at", ""))}'
     ev = op.get("event_risk", {})
     ev_lvl = ev.get("level", "CLEAR")
     ev_pill = "pill-r" if ev_lvl == "HIGH_BLOCK" else ("pill-a" if ev_lvl in ("ELEVATED_CAUTION", "HOLIDAY_BRIDGE") else "pill-g")
     tdte = op.get("trading_dte", op["dte"])
+    exp_date_lbl = op.get("chain_expiry") or "--"
     nxt_ev = ev.get("next_macro_event")
     nxt_ev_txt = f'{nxt_ev["name"]} ({nxt_ev["date"]}, {nxt_ev["days_away"]}d)' if nxt_ev else "None queued"
 
     render_html(
         f'<div class="aq-ticker" style="margin-top:2px;">'
         f'<span class="aq-chip"><strong>{esc(op["symbol"])}</strong> Spot: <strong>{inr(op["spot"])}</strong> · VIX <strong>{op["vix"]:.2f}</strong></span>'
-        f'<span class="aq-chip">Live Lot: <strong>{op["lot_size"]}</strong> · <span class="pill {settle_pill}">{esc(op["settlement"])}</span></span>'
+        f'<span class="aq-chip">Lot: <strong>{op["lot_size"]}</strong> · Expiry <strong>{esc(exp_date_lbl)}</strong> ({tdte}T)</span>'
         f'<span class="aq-chip">Regime: <span class="pill {reg_pill}">{esc(op["regime"])}</span></span>'
         f'<span class="aq-chip">Setup: <strong>{esc(op["strategy"])}</strong> · <span class="pill pill-g">0% NAKED</span></span>'
-        f'<span class="aq-chip">Event Guard: <span class="pill {ev_pill}">{esc(ev_lvl)}</span> · Trading DTE <strong>{tdte}d</strong> ({op["dte"]}d Cal)</span>'
-        f'<span class="aq-chip">Verifier: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span>{vf_chip}</span>'
+        f'<span class="aq-chip">Feed: <span class="pill {vf_pill}">{esc(vf.get("mode", "FALLBACK"))}</span></span>'
         f'</div>'
     )
 
     if ev_lvl != "CLEAR":
-        extra_tail_tip = " · Switch 'Desk Mode' above to Tail-Hedge Defense (Put Debit Spread) for Budget/crash shield." if (ev_lvl == "HIGH_BLOCK" and not use_tail) else ""
-        render_html(f'<div class="aq-alert"><span>🛡️ <strong>Event &amp; NSE Holiday Guard:</strong> {esc(ev.get("action", ""))} · Next Macro: {esc(nxt_ev_txt)}{esc(extra_tail_tip)}</span><span class="pill {ev_pill}">{esc(ev_lvl)}</span></div>')
+        extra_tail_tip = " · Switch Strategy Mode to Tail-Hedge Defense for crash shield." if (ev_lvl == "HIGH_BLOCK" and not use_tail) else ""
+        render_html(f'<div class="aq-alert"><span>🛡️ <strong>Event Guard:</strong> {esc(ev.get("action", ""))} · Next Macro: {esc(nxt_ev_txt)}{esc(extra_tail_tip)}</span><span class="pill {ev_pill}">{esc(ev_lvl)}</span></div>')
 
-    stk_up = ev.get("stock_upcoming") or []
-    stk_up_txt = " · ".join(f'{esc(u["name"])} ({esc(u["date"])})' for u in stk_up[:2]) if stk_up else ""
-
-    if opt_sub.startswith("Trade Setup"):
+    if opt_sub.startswith("1."):
         is_tail = bool(op.get("is_tail_hedge"))
-        c_lbl = f'Max Tail Gain ({op["dte"]}D / {tdte}T)' if is_tail else f'Est. Net Credit ({op["dte"]}D / {tdte}T)'
-        c_val = op.get("max_profit_inr", op["net_credit_inr"]) if is_tail else op["net_credit_inr"]
-        c_sub = f'Debit Paid {inr(abs(op["net_credit_inr"]))}' if is_tail else f'{op["net_credit_pts"]:.2f} pts × {op["lot_size"]} qty'
-        l_sub = f'60% Decay Stop: {inr(op["sl_trigger_inr"])}' if is_tail else f'SL 1.6x Trigger: {inr(op["sl_trigger_inr"])}'
+        tm = cached_time_machine(opt_sym, int(opt_dte), use_tail, round(float(op["spot"]), -1), strat_ov=ov_code) if op["legs"] else {"ok": False}
+        be_list = op.get("breakevens") or []
+        if len(be_list) == 2:
+            be_txt = f"{be_list[0]:,.0f} se {be_list[1]:,.0f} ke beech rahe to SAFE"
+        elif len(be_list) == 1:
+            be_dir = "ke neeche" if ("Bear" in op["strategy"] or is_tail) else "ke upar"
+            be_txt = f"{be_list[0]:,.0f} {be_dir} SAFE"
+        else:
+            be_txt = "--"
+
+        sells_txt = ", ".join(f"{lg['Strike']:,.0f} {lg['Kind']} (₹{lg['Prem']})" for lg in op["legs"] if lg["Side"] == "SELL") or "--"
+        buys_txt = ", ".join(f"{lg['Strike']:,.0f} {lg['Kind']} (₹{lg['Prem']})" for lg in op["legs"] if lg["Side"] == "BUY") or "--"
+        rr_v = float(op.get("risk_reward_ratio") or 0.0)
+        tm_win_txt = f"{tm['expiry_win_pct']}% Win (10k Replay) · 1Y Hist {tm['hist_win_pct']}%" if tm.get("ok") else "Standby"
+        tm_cls = tm.get("verdict_cls", "pill-n") if tm.get("ok") else "pill-n"
+        auto_guard_note = (
+            f"Auto-Guardian standby hai kyunki live VIX ({op['vix']:.1f}) par 10k MC odds ({tm.get('expiry_win_pct', 0)}%) 55% edge se kam hain — neeche manual button se aap 1-click Paper/Angel trade test &amp; execute kar sakte hain."
+            if (tm.get("ok") and (tm["expiry_win_pct"] < 55.0 or tm["expected_pnl_inr"] <= 0))
+            else "Setup mathematically healthy hai — neeche 1-click execute kar sakte hain."
+        )
+        max_prof_tot = (op.get("max_profit_inr", op["net_credit_inr"]) if is_tail else op["net_credit_inr"]) * int(opt_lots)
+        max_loss_tot = op["max_loss_inr"] * int(opt_lots)
+        margin_tot = op["est_margin_inr"] * int(opt_lots)
+
         render_html(
-            f'<div class="aq-card" style="margin-bottom:8px;border-left:3px solid var(--aq-accent);">'
-            f'<div class="aq-card-hd"><span>📋 SUGGESTED WEEKLY TRADE SETUP (SIGNAL ONLY — NOT AN OPEN POSITION)</span><span class="pill pill-n">OPEN POSITIONS: {open_opt_cnt}</span></div>'
-            f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
-            f'<strong style="color:var(--aq-text);">Kyu Yeh Strikes Chune?</strong> {esc(op["why_reason"])}<br>'
-            f'<span style="font-size:11.5px;">Next Macro Watch: <strong style="color:var(--aq-text);">{esc(nxt_ev_txt)}</strong>'
-            + (f' &nbsp;|&nbsp; Stock Corp/Results Watch: <strong style="color:var(--aq-text);">{stk_up_txt}</strong>' if stk_up_txt else '')
-            + '</span>'
+            f'<div class="aq-card" style="margin-bottom:10px;border-left:4px solid var(--aq-accent);">'
+            f'<div class="aq-card-hd"><span>🧭 Plain-English Trade Plan — Yeh Kya Ban Raha Hai?</span><span class="pill {tm_cls}">{esc(tm_win_txt)}</span></div>'
+            f'<div style="font-size:12.5px;line-height:1.72;color:var(--aq-text);">'
+            f'<strong>1. Sell (Income):</strong> {esc(sells_txt)} &nbsp;|&nbsp; <strong>2. Buy Protection Wing (0% Naked):</strong> {esc(buys_txt)}<br>'
+            f'<strong>3. Paisa Hisaab ({int(opt_lots)} Lot):</strong> Max Profit <span class="pos">+{inr(max_prof_tot)}</span> vs Capped Max Risk <span class="neg">-{inr(max_loss_tot)}</span> (Risk:Reward <strong>1 : {rr_v}</strong>) · Margin ~{inr(margin_tot)}<br>'
+            f'<strong>4. Safe Range ({esc(exp_date_lbl)}):</strong> {esc(be_txt)}<br>'
+            f'<span style="font-size:11.8px;color:var(--aq-muted);">Note: {auto_guard_note}</span>'
             f'</div></div>'
-            f'<div class="aq-kpi-grid" style="grid-template-columns:repeat(5, minmax(0, 1fr));">'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Dedicated Option Pool</div><div class="aq-kpi-val">{inr(opt_cap)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Free after 1-lot: {inr(free_opt_margin)}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{c_lbl}</div><div class="aq-kpi-val pos">{inr(c_val)}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{c_sub}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Hard Max Loss Cap</div><div class="aq-kpi-val neg">{inr(op["max_loss_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{l_sub}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">Est. Margin &amp; Entry Fees</div><div class="aq-kpi-val">{inr(op["est_margin_inr"])}</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">Entry Costs: {inr(op["entry_costs_inr"])}</div></div>'
-            f'<div class="aq-kpi"><div class="aq-kpi-lbl">{tdte}T Expected Move (1σ)</div><div class="aq-kpi-val">±{op["exp_move_pts"]:.0f} pts</div><div class="aq-kpi-sub" style="color:var(--aq-muted)">{op["exp_low"]:,.0f} – {op["exp_high"]:,.0f}</div></div>'
-            f'</div>'
         )
 
         if op["legs"]:
             l_rows = [
-                f'<tr><td><strong>{esc(lg["Leg"])}</strong></td><td><strong>{lg["Strike"]:,.0f} {esc(lg["Kind"])}</strong></td><td><span class="pill {"pill-r" if lg["Side"]=="SELL" else "pill-g"}">{esc(lg["Side"])}</span></td><td class="num">{lg["Qty"]}</td><td class="num">{inr(lg["Prem"])}</td><td class="num">{inr(lg["Value_INR"])}</td><td class="aq-wrap" style="color:var(--aq-muted);">{esc(lg["Role"])}</td></tr>'
+                f'<tr><td><strong>{esc(lg["Leg"])}</strong></td><td><strong>{lg["Strike"]:,.0f} {esc(lg["Kind"])}</strong></td><td><span class="pill {"pill-r" if lg["Side"]=="SELL" else "pill-g"}">{esc(lg["Side"])}</span></td><td class="num">{int(lg["Qty"]) * int(opt_lots)}</td><td class="num">{inr(lg["Prem"])}</td><td class="num">{inr(float(lg["Value_INR"]) * int(opt_lots))}</td><td class="aq-wrap" style="color:var(--aq-muted);">{esc(lg["Role"])}</td></tr>'
                 for lg in op["legs"]
             ]
             render_html(
                 f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
-                f'<th>Suggested Option Leg (Signal)</th><th>Strike</th><th>Side</th><th class="num">Qty (1 Lot)</th>'
-                f'<th class="num">Est. Prem ₹</th><th class="num">Leg Value ₹</th><th class="aq-wrap">Hedge Role</th>'
+                f'<th>Option Leg</th><th>Strike</th><th>Side</th><th class="num">Qty ({int(opt_lots)}L)</th>'
+                f'<th class="num">LTP Prem ₹</th><th class="num">Value ₹</th><th class="aq-wrap">Hedge Role</th>'
                 f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
             )
+
             if not is_client:
                 ex1, ex2 = st.columns([1.8, 3.2], gap="small")
                 with ex1:
-                    if st.button("📝 Log 1-Lot Hedged Paper Trade", disabled=(ev_lvl == "HIGH_BLOCK" and not use_tail), key="btn_log_opt_paper", use_container_width=True):
+                    if st.button("🚀 Execute 1-Lot Hedged Paper Trade NOW", disabled=(ev_lvl == "HIGH_BLOCK" and not use_tail), key="btn_log_opt_paper", use_container_width=True):
                         res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
                         if res_ex["ok"]:
                             st.cache_data.clear()
-                            st.success(f"Logged {res_ex['trade_id']} ({res_ex['sync']['status']})")
+                            st.success(f"EXECUTED PAPER TRADE: {res_ex['trade_id']} ({res_ex['sync']['status']}) — Ab Tab '2. Open & Closed Positions' mein dekhein!")
                             st.rerun()
                         else:
                             st.warning(res_ex["msg"])
                 with ex2:
-                    sync_msg = "GitHub Sync ACTIVE (Reboot-Proof)" if is_github_sync_configured() else "GitHub Actions 24/7 SL Monitor Active · Cloud UI saves require GITHUB_TOKEN Secret"
-                    st.caption(f"0% Naked Rule Enforced · Auto SL 1.6x monitored every 30m · {sync_msg}")
-            payoff_svg = build_option_payoff_svg(op, theme)
-            p_pill_txt = (
-                f'MAX GAIN +{inr(op.get("max_profit_inr", 0.0))} · MAX LOSS -{inr(op["max_loss_inr"])}'
-                if is_tail
-                else f'CREDIT +{inr(op["net_credit_inr"])} · MAX LOSS -{inr(op["max_loss_inr"])}'
-            )
-            tm = cached_time_machine(opt_sym, int(opt_dte), use_tail, round(float(op["spot"]), -1))
-            tm_html = ""
-            if tm.get("ok"):
-                e_cls = "pos" if tm["expected_pnl_inr"] >= 0 else "neg"
-                m_cls = "pos" if tm["median_pnl_inr"] >= 0 else "neg"
-                tm_html = (
-                    f'<div class="aq-card" style="margin-bottom:10px;border-left:3px solid var(--aq-green);">'
-                    f'<div class="aq-card-hd"><span>⏱️ 10,000-Session Time Machine Monte Carlo Odds Check (Seed {tm["seed"]})</span>'
-                    f'<span class="pill {tm["verdict_cls"]}">{esc(tm["verdict"])} · {tm["expiry_win_pct"]}% WIN PROBABILITY</span></div>'
-                    f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">'
-                    f'<span class="aq-chip">10,000 Replay Expiry Win: <strong class="pos">{tm["expiry_win_pct"]}%</strong></span>'
-                    f'<span class="aq-chip">1Y Real History ({tm["hist_trials"]} rolls): <strong>{tm["hist_win_pct"]}% Win</strong></span>'
-                    f'<span class="aq-chip">Mid-Week SL Risk: <strong class="neg">{tm["sl_hit_pct"]}%</strong></span>'
-                    f'<span class="aq-chip">Expected P&amp;L: <strong class="{e_cls}">{tm["expected_pnl_inr"]:+,.2f}</strong></span>'
-                    f'<span class="aq-chip">Median P&amp;L: <strong class="{m_cls}">{tm["median_pnl_inr"]:+,.2f}</strong></span>'
-                    f'<span class="aq-chip">95% Tail VaR (P05): <strong class="neg">{inr(tm["p05_var_inr"])}</strong></span>'
-                    f'</div></div>'
+                    sync_msg = "GitHub Sync ON" if is_github_sync_configured() else "Local CSV Write + Cloud Guardian 24/7 SL Monitor"
+                    st.caption(f"Open Active: {open_opt_cnt} · Free Option Pool: {inr(free_opt_margin)} · {sync_msg}")
+
+                with st.expander("⚡ Safety-Locked Angel SmartAPI F&O Ticket (BUY Hedges FIRST, Dry-Run Default)", expanded=False):
+                    ap_prev = prepare_angel_option_orders(op, lots=int(opt_lots), pin_ok=False, live_confirm=False)
+                    tks = ap_prev.get("tickets") or []
+                    if tks:
+                        tk_trs = "".join(
+                            f'<tr><td><span class="pill {"pill-g" if tk["transactiontype"]=="BUY" else "pill-r"}">{esc(tk["transactiontype"])}</span></td>'
+                            f'<td><strong>{esc(tk["tradingsymbol"])}</strong></td><td class="num">{esc(tk["quantity"])}</td>'
+                            f'<td class="num">₹{esc(tk["price"])}</td><td>{esc(tk["exchange"])} {esc(tk["producttype"])}</td>'
+                            f'<td style="color:var(--aq-muted);font-size:11.5px;">{esc(tk.get("leg_role", ""))}</td></tr>'
+                            for tk in tks
+                        )
+                        render_html(
+                            f'<div class="aq-tbl-wrap" style="margin-bottom:8px;"><div class="aq-card-hd" style="padding:6px 4px;"><span>Order Sequence (BUY Wings Execute First -> Immediate Margin Relief)</span><span class="pill pill-a">{esc(ap_prev["mode"])}</span></div>'
+                            f'<table class="aq-tbl"><thead><tr><th>Side</th><th>Contract</th><th class="num">Qty</th><th class="num">Limit ₹</th><th>Exchange</th><th>Role</th></tr></thead><tbody>{tk_trs}</tbody></table></div>'
+                        )
+                    ao1, ao2, ao3 = st.columns([1.0, 1.4, 1.2], gap="small")
+                    with ao1:
+                        opt_pin = st.text_input("Safety PIN", type="password", placeholder="5180", key="inp_opt_pin")
+                    with ao2:
+                        opt_live_chk = st.checkbox("Confirm Real Angel F&O Orders", value=False, key="chk_opt_live")
+                    with ao3:
+                        st.write("")
+                        if st.button("⚡ Send / Preview Angel F&O", key="btn_opt_angel_send", use_container_width=True):
+                            expected_pin_o = str(get_runtime_secrets().get("REBALANCE_PIN") or "5180").strip()
+                            if opt_pin.strip() != expected_pin_o:
+                                st.error("Wrong Safety PIN! Blocked.")
+                            else:
+                                ap_res = prepare_angel_option_orders(op, lots=int(opt_lots), pin_ok=True, live_confirm=bool(opt_live_chk))
+                                if ap_res.get("executed_live"):
+                                    st.success(f"LIVE F&O SENT ({ap_res['mode']}): {ap_res.get('results')}")
+                                else:
+                                    st.info(f"DRY-RUN LOCKED ({ap_res['mode']}): {ap_res['reason']}")
+
+            with st.expander("📈 Expiry Payoff Chart, 10,000-Session Time Machine & Live Option Flow", expanded=False):
+                payoff_svg = build_option_payoff_svg(op, theme)
+                p_pill_txt = (
+                    f'MAX GAIN +{inr(op.get("max_profit_inr", 0.0))} · MAX LOSS -{inr(op["max_loss_inr"])}'
+                    if is_tail
+                    else f'CREDIT +{inr(op["net_credit_inr"])} · MAX LOSS -{inr(op["max_loss_inr"])}'
                 )
-            render_html(
-                f'<div class="aq-card" style="margin-top:8px;margin-bottom:10px;">'
-                f'<div class="aq-card-hd"><span>Expiry Payoff Diagram ({esc(op["strategy"])} · Breakevens &amp; Max Loss Shield)</span>'
-                f'<span class="pill pill-g">{p_pill_txt}</span></div>'
-                f'{payoff_svg}</div>'
-                f'{tm_html}'
-            )
-            pulse_res = cached_option_pulse(opt_sym, float(op["spot"]), int(opt_dte), int(op["lot_size"]))
-            if pulse_res.get("ok") and pulse_res.get("rows"):
-                ag = pulse_res.get("atm_greeks") or {}
-                ce_g, pe_g = ag.get("CE") or {}, ag.get("PE") or {}
-                g_chip = (
-                    f' · ATM {ag.get("atm_strike", 0):,.0f} CE IV {ce_g.get("iv", "--")}% (Δ {ce_g.get("delta", "--")}) / PE IV {pe_g.get("iv", "--")}% (Δ {pe_g.get("delta", "--")})'
-                    if (ce_g.get("iv") or pe_g.get("iv"))
-                    else ""
-                )
-                p_trs = []
-                for pr in pulse_res["rows"]:
-                    sc_cls = "pill-r" if pr["Burst"] else ("pill-a" if pr["Score"] >= 65 else "pill-n")
-                    pc_cls = "pos" if pr["Prem_Pct"] >= 0 else "neg"
-                    iv_s = f'{pr["IV"]}%' if pr["IV"] is not None else "--"
-                    dl_s = f'{pr["Delta"]}' if pr["Delta"] is not None else "--"
-                    p_trs.append(
-                        f'<tr><td><strong>{pr["Strike"]:,.0f} {esc(pr["Kind"])}</strong> <span style="color:var(--aq-muted);font-size:10.5px;">({esc(pr["Moneyness"])})</span></td>'
-                        f'<td><span class="pill {sc_cls}">{esc(pr["Flow_Label"])}</span></td>'
-                        f'<td class="num"><strong>{pr["Score"]}</strong></td>'
-                        f'<td class="num">{inr(pr["LTP"])} (<span class="{pc_cls}">{pr["Prem_Pct"]:+.1f}%</span>)</td>'
-                        f'<td class="num">{pr["Vol_OI"]}x ({int(pr["Vol_Lots"])}L/{int(pr["OI_Lots"])}L)</td>'
-                        f'<td class="num">{iv_s} / {dl_s}</td>'
-                        f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(pr["Insight"])}</td></tr>'
+                tm_html = ""
+                if tm.get("ok"):
+                    e_cls = "pos" if tm["expected_pnl_inr"] >= 0 else "neg"
+                    m_cls = "pos" if tm["median_pnl_inr"] >= 0 else "neg"
+                    tm_html = (
+                        f'<div class="aq-card" style="margin-top:8px;margin-bottom:8px;border-left:3px solid var(--aq-green);">'
+                        f'<div class="aq-card-hd"><span>⏱️ 10,000-Session Time Machine Monte Carlo (Expiry {esc(exp_date_lbl)} · {tm["steps"]}T)</span>'
+                        f'<span class="pill {tm["verdict_cls"]}">{esc(tm["verdict"])} · {tm["expiry_win_pct"]}% WIN</span></div>'
+                        f'<div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">'
+                        f'<span class="aq-chip">10k Replay Win: <strong class="pos">{tm["expiry_win_pct"]}%</strong></span>'
+                        f'<span class="aq-chip">1Y Real History ({tm["hist_trials"]} rolls): <strong>{tm["hist_win_pct"]}% Win</strong></span>'
+                        f'<span class="aq-chip">SL Triggered Early: <strong class="neg">{tm["sl_hit_pct"]}%</strong></span>'
+                        f'<span class="aq-chip">Expected P&amp;L: <strong class="{e_cls}">{tm["expected_pnl_inr"]:+,.2f}</strong></span>'
+                        f'<span class="aq-chip">Median P&amp;L: <strong class="{m_cls}">{tm["median_pnl_inr"]:+,.2f}</strong></span>'
+                        f'<span class="aq-chip">95% Tail VaR (P05): <strong class="neg">{inr(tm["p05_var_inr"])}</strong></span>'
+                        f'</div></div>'
                     )
                 render_html(
-                    f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🔥 Apex v2 Option Pulse &amp; Live Angel Greeks ({esc(pulse_res["expiry"])}{g_chip})</span><span class="pill pill-g">4-WAY + LOW-BASE GUARD</span></div>'
-                    f'<table class="aq-tbl"><thead><tr><th>Strike</th><th>Option Flow</th><th class="num">Score</th><th class="num">LTP (Day%)</th><th class="num">Vol/OI</th><th class="num">IV / Delta</th><th class="aq-wrap">Read</th></tr></thead>'
-                    f'<tbody>{"".join(p_trs)}</tbody></table></div>'
+                    f'<div class="aq-card" style="margin-bottom:8px;">'
+                    f'<div class="aq-card-hd"><span>Expiry Payoff Diagram ({esc(op["strategy"])})</span>'
+                    f'<span class="pill pill-g">{p_pill_txt}</span></div>'
+                    f'{payoff_svg}</div>{tm_html}'
                 )
-            else:
-                render_html(f'<div class="aq-card" style="margin-bottom:10px;font-size:11.8px;color:var(--aq-muted);"><strong>Apex v2 Live Option Flow &amp; Angel Greeks:</strong> {esc(pulse_res.get("reason", "Standby outside live session"))}</div>')
+                pulse_res = cached_option_pulse(opt_sym, float(op["spot"]), int(opt_dte), int(op["lot_size"]))
+                if pulse_res.get("ok") and pulse_res.get("rows"):
+                    p_trs = []
+                    for pr in pulse_res["rows"]:
+                        sc_cls = "pill-r" if pr["Burst"] else ("pill-a" if pr["Score"] >= 65 else "pill-n")
+                        pc_cls = "pos" if pr["Prem_Pct"] >= 0 else "neg"
+                        iv_s = f'{pr["IV"]}%' if pr["IV"] is not None else "--"
+                        dl_s = f'{pr["Delta"]}' if pr["Delta"] is not None else "--"
+                        p_trs.append(
+                            f'<tr><td><strong>{pr["Strike"]:,.0f} {esc(pr["Kind"])}</strong> <span style="color:var(--aq-muted);font-size:10.5px;">({esc(pr["Moneyness"])})</span></td>'
+                            f'<td><span class="pill {sc_cls}">{esc(pr["Flow_Label"])}</span></td>'
+                            f'<td class="num"><strong>{pr["Score"]}</strong></td>'
+                            f'<td class="num">{inr(pr["LTP"])} (<span class="{pc_cls}">{pr["Prem_Pct"]:+.1f}%</span>)</td>'
+                            f'<td class="num">{pr["Vol_OI"]}x ({int(pr["Vol_Lots"])}L/{int(pr["OI_Lots"])}L)</td>'
+                            f'<td class="num">{iv_s} / {dl_s}</td>'
+                            f'<td class="aq-wrap" style="color:var(--aq-muted);font-size:11.5px;">{esc(pr["Insight"])}</td></tr>'
+                        )
+                    render_html(
+                        f'<div class="aq-tbl-wrap"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🔥 Live Option Pulse &amp; Angel Greeks ({esc(pulse_res["expiry"])})</span><span class="pill pill-g">OI / VOL FLOW</span></div>'
+                        f'<table class="aq-tbl"><thead><tr><th>Strike</th><th>Option Flow</th><th class="num">Score</th><th class="num">LTP (Day%)</th><th class="num">Vol/OI</th><th class="num">IV / Delta</th><th class="aq-wrap">Read</th></tr></thead>'
+                        f'<tbody>{"".join(p_trs)}</tbody></table></div>'
+                    )
         else:
             gate_msg = "🛑 High VIX Chaos Gate Active (VIX >= 22)" if op["vix"] >= 22.0 else f"🛡️ Event / Corp-Action Guard Blocked ({ev.get('action', 'Major Event')})"
             render_html(f'<div class="aq-alert"><span><strong>{esc(gate_msg)}:</strong> Option selling paused — Stay Flat.</span></div>')
 
-        ema_chips = " ".join(
-            f'<span class="aq-chip">EMA{p}: <strong class="{"pos" if op["spot"]>v else "neg"}">{v:,.2f}</strong></span>'
-            for p, v in ind["emas"].items()
-        )
-        orb_txt = f'{ind["orb_low"]:,.1f} – {ind["orb_high"]:,.1f}' if ind["orb_low"] and ind["orb_high"] else "N/A (Outside Intraday)"
-        oi_txt = (
-            f'Call Wall: <strong>{oi["call_wall"]:,.0f}</strong> · Put Wall: <strong>{oi["put_wall"]:,.0f}</strong> · Max Pain: <strong>{oi["max_pain"]:,.0f}</strong> · PCR: <strong>{oi["pcr"]}</strong>'
-            if oi["call_wall"]
-            else f'{esc(oi["source"])} (Resistance ~{op["exp_high"]:,.0f} / Support ~{op["exp_low"]:,.0f})'
-        )
-        render_html(
-            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">'
-            f'<div class="aq-card"><div class="aq-card-hd"><span>Chart Indicators (VPVR · VWAP · SuperTrend · 6 EMAs)</span><span class="pill pill-n">LIVE</span></div>'
-            f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">{ema_chips}</div>'
-            f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.8;">'
-            f'SuperTrend(10,1): <strong class="{"pos" if ind["supertrend"]=="BULLISH" else "neg"}">{esc(ind["supertrend"])}</strong> · ADX(14): <strong>{ind["adx14"]}</strong> · VWAP: <strong>{ind["vwap"]:,.2f}</strong><br>'
-            f'VPVR (24-bin): POC <strong>{ind["vpvr_poc"]:,.2f}</strong> · Value Area <strong>{ind["vpvr_val"]:,.2f} – {ind["vpvr_vah"]:,.2f}</strong><br>'
-            f'ORB (09:15–09:30): <strong>{orb_txt}</strong><br>'
-            f'OI Walls: {oi_txt}</div></div>'
-            f'<div class="aq-card"><div class="aq-card-hd"><span>6-Year NIFTY Hedged Audit Summary (Lot 65)</span><span class="pill pill-g">PF {au["profit_factor"]} · {au["cagr_pct"]:+.2f}% CAGR</span></div>'
-            f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.75;">'
-            f'Rule: <strong style="color:var(--aq-text);">{esc(au["rule"])}</strong> ({au["trades"]} weeks)<br>'
-            f'Win: <strong>{au["win_rate_pct"]}%</strong> · MaxDD: <strong class="neg">{au["max_dd_pct"]}%</strong> · Net: <strong class="pos">{inr(au["net_pnl_inr"])}</strong><br>'
-            f'Bullish: <strong class="pos">{inr(au["regimes"]["BULLISH"]["net"])}</strong> · Bearish: <strong class="pos">{inr(au["regimes"]["BEARISH"]["net"])}</strong> · Sideways: <strong class="pos">{inr(au["regimes"]["SIDEWAYS"]["net"])}</strong>'
-            f'</div></div></div>'
-        )
+        with st.expander("📐 Chart Indicators (6 EMAs · SuperTrend · VPVR · OI Walls) & 6-Year Backtest Audit", expanded=False):
+            ema_chips = " ".join(
+                f'<span class="aq-chip">EMA{p}: <strong class="{"pos" if op["spot"]>v else "neg"}">{v:,.2f}</strong></span>'
+                for p, v in ind["emas"].items()
+            )
+            orb_txt = f'{ind["orb_low"]:,.1f} – {ind["orb_high"]:,.1f}' if ind["orb_low"] and ind["orb_high"] else "N/A (Outside Intraday)"
+            oi_txt = (
+                f'Call Wall: <strong>{oi["call_wall"]:,.0f}</strong> · Put Wall: <strong>{oi["put_wall"]:,.0f}</strong> · Max Pain: <strong>{oi["max_pain"]:,.0f}</strong> · PCR: <strong>{oi["pcr"]}</strong>'
+                if oi["call_wall"]
+                else f'{esc(oi["source"])} (Resistance ~{op["exp_high"]:,.0f} / Support ~{op["exp_low"]:,.0f})'
+            )
+            render_html(
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">'
+                f'<div class="aq-card"><div class="aq-card-hd"><span>Technical Inputs</span><span class="pill pill-n">LIVE</span></div>'
+                f'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">{ema_chips}</div>'
+                f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.8;">'
+                f'SuperTrend(10,1): <strong class="{"pos" if ind["supertrend"]=="BULLISH" else "neg"}">{esc(ind["supertrend"])}</strong> · ADX(14): <strong>{ind["adx14"]}</strong> · VWAP: <strong>{ind["vwap"]:,.2f}</strong><br>'
+                f'VPVR (24-bin): POC <strong>{ind["vpvr_poc"]:,.2f}</strong> · Value Area <strong>{ind["vpvr_val"]:,.2f} – {ind["vpvr_vah"]:,.2f}</strong><br>'
+                f'ORB (09:15–09:30): <strong>{orb_txt}</strong><br>'
+                f'OI Walls: {oi_txt}</div></div>'
+                f'<div class="aq-card"><div class="aq-card-hd"><span>6-Year NIFTY Hedged Audit Summary (Lot 65)</span><span class="pill pill-g">PF {au["profit_factor"]} · {au["cagr_pct"]:+.2f}% CAGR</span></div>'
+                f'<div style="font-size:12px;color:var(--aq-muted);line-height:1.75;">'
+                f'Rule: <strong style="color:var(--aq-text);">{esc(au["rule"])}</strong> ({au["trades"]} weeks)<br>'
+                f'Win: <strong>{au["win_rate_pct"]}%</strong> · MaxDD: <strong class="neg">{au["max_dd_pct"]}%</strong> · Net: <strong class="pos">{inr(au["net_pnl_inr"])}</strong><br>'
+                f'Bullish: <strong class="pos">{inr(au["regimes"]["BULLISH"]["net"])}</strong> · Bearish: <strong class="pos">{inr(au["regimes"]["BEARISH"]["net"])}</strong> · Sideways: <strong class="pos">{inr(au["regimes"]["SIDEWAYS"]["net"])}</strong>'
+                f'</div></div></div>'
+            )
 
-    elif opt_sub.startswith("Open Option"):
+    elif opt_sub.startswith("2."):
         eval_res = evaluate_open_option_positions(auto_close=True)
         if eval_res["closed_now"]:
             for cl in eval_res["closed_now"]:
                 st.info(f"Auto-Settled {cl['Trade_ID']} ({cl['Underlying']}): {cl['Status']} | Net PnL {cl['Net_INR']:+,.2f}")
         mtm_list = eval_res["open_rows"]
         if not mtm_list:
-            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;"><strong>0 Active Option Positions</strong> in <code>option_paper_ledger.csv</code>. Tab <strong>Trade Setup (Signal Only)</strong> se <strong>Log 1-Lot Hedged Paper Trade</strong> dabakar start karein.</div>')
+            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;margin-bottom:10px;"><strong>0 Active Open Option Positions.</strong> Tab <strong>1. Trade Setup &amp; Execution</strong> mein jakar <strong>🚀 Execute 1-Lot Hedged Paper Trade NOW</strong> dabakar live paper trade log karein.</div>')
         else:
             m_rows = [
                 f'<tr><td><strong>{esc(m["Trade_ID"])}</strong></td><td><strong>{esc(m["Underlying"])}</strong></td><td>{esc(m["Strategy"])}</td><td>{esc(m["Expiry"])}</td><td class="num">{m["Spot_Now"]:,.1f}</td><td class="num">{inr(m["Credit_INR"])}</td><td class="num neg">{inr(m["SL_Trigger_INR"])}</td><td class="num"><span class="pill {"pill-g" if m["Live_Net_MTM"]>=0 else "pill-r"}">{m["Live_Net_MTM"]:+,.2f}</span></td><td class="num">{inr(m["Margin_INR"])}</td></tr>'
                 for m in mtm_list
             ]
             render_html(
-                '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
+                '<div class="aq-tbl-wrap" style="margin-bottom:10px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>Active Hedged Option Positions (Live MTM)</span><span class="pill pill-g">AUTO SL 1.6x</span></div><table class="aq-tbl"><thead><tr>'
                 '<th>Trade ID</th><th>Symbol</th><th>Strategy</th><th>Expiry</th><th class="num">Spot</th>'
-                '<th class="num">Credit ₹</th><th class="num">SL 1.6x Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th>'
+                '<th class="num">Credit ₹</th><th class="num">SL Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th>'
                 f'</tr></thead><tbody>{"".join(m_rows)}</tbody></table></div>'
             )
             if not is_client:
@@ -1222,6 +1273,10 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
                             st.cache_data.clear()
                             st.success(f"Closed {sel_tid} | Realized {r_sq['realized_inr']:+,.2f} ({r_sq['sync']['status']})")
                             st.rerun()
+
+        closed_df = opt_df[opt_df["Status"] != "OPEN"].copy() if (not opt_df.empty and "Status" in opt_df.columns) else pd.DataFrame()
+        if not closed_df.empty:
+            render_html('<div class="aq-tbl-wrap"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>Closed / Settled Option Trade History</span><span class="pill pill-n">REALIZED P&amp;L</span></div>' + closed_df.iloc[::-1].to_html(index=False, classes="aq-tbl") + '</div>')
 
     else:
         lot_preview = " · ".join(f"{esc(k)}: <strong>{op['all_lots'].get(k, '--')}</strong>" for k in ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX (BSE)", "LAURUSLABS"])

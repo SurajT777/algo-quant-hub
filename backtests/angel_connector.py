@@ -414,13 +414,14 @@ def fetch_angel_option_chain_safe(symbol: str, spot: float, dte: int = 5, strike
     if not contracts:
         return {"ok": False, "mode": "FALLBACK", "reason": f"No {exch}:{name} option contracts in next 45d", "verified_at": ts_str}
 
-    target_d = ist_today() + timedelta(days=max(1, dte))
+    min_cal = 4 if int(dte) >= 5 else 1
+    min_exp_iso = (ist_today() + timedelta(days=min_cal)).strftime("%Y-%m-%d")
+    target_d = ist_today() + timedelta(days=max(min_cal, int(dte)))
     expiries = sorted({c["expiry"] for c in contracts})
-    # Pick earliest expiry >= target_d (or closest upcoming expiry)
-    chosen_exp = next((e for e in expiries if e >= target_d.strftime("%Y-%m-%d")), expiries[-1])
-    if expiries:
-        best_exp = min(expiries, key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - target_d).days))
-        chosen_exp = best_exp
+    cand_exps = [e for e in expiries if e >= min_exp_iso] or expiries
+    chosen_exp = cand_exps[-1]
+    if cand_exps:
+        chosen_exp = min(cand_exps, key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - target_d).days))
 
     exp_contracts = [c for c in contracts if c["expiry"] == chosen_exp]
     strikes = sorted({c["strike"] for c in exp_contracts})
@@ -687,3 +688,96 @@ def prepare_angel_cnc_orders(
             placed.append({"symbol": tk["tradingsymbol"], "ok": False, "msg": type(exc).__name__})
 
     return {"executed_live": True, "mode": "LIVE_ORDERS_SENT", "results": placed, "tickets": tickets}
+
+
+def prepare_angel_option_orders(
+    plan: dict,
+    lots: int = 1,
+    pin_ok: bool = False,
+    live_confirm: bool = False,
+) -> dict:
+    """Build hedged NFO/BFO Option Spread order tickets (BUY wings ordered FIRST for instant margin relief)."""
+    legs = (plan or {}).get("legs") or []
+    if len(legs) not in (2, 4):
+        return {"executed_live": False, "mode": "BLOCKED", "reason": "Only hedged 2-leg/4-leg spreads allowed (0% naked).", "tickets": []}
+
+    sym_u = str(plan.get("symbol", "NIFTY")).upper()
+    exch, name = _OPT_UNDERLYING_MAP.get(sym_u, ("NFO", sym_u))
+    exp_iso = str(plan.get("chain_expiry") or "")[:10]
+    cache = get_compact_scrip_cache()
+    contracts = cache.get("opts", {}).get(f"{exch}:{name}", [])
+
+    # Sort protective BUY hedge legs BEFORE SELL credit legs!
+    ordered_legs = sorted(legs, key=lambda lg: 0 if str(lg.get("Side", "")).upper() == "BUY" else 1)
+    tickets = []
+    for lg in ordered_legs:
+        k_val = float(lg["Strike"])
+        kd = str(lg["Kind"]).upper()
+        sd = str(lg["Side"]).upper()
+        qty = int(lg.get("Qty") or plan.get("lot_size") or 0) * max(1, int(lots))
+        match = next(
+            (c for c in contracts if c.get("expiry") == exp_iso and abs(float(c.get("strike", 0)) - k_val) < 0.05 and str(c.get("kind") or c.get("opt_type") or "").upper() == kd),
+            None,
+        )
+        if not match and contracts:
+            near_exp = min({c["expiry"] for c in contracts}, key=lambda e: abs((datetime.strptime(e, "%Y-%m-%d").date() - ist_today()).days))
+            match = next(
+                (c for c in contracts if c.get("expiry") == near_exp and abs(float(c.get("strike", 0)) - k_val) < 0.05 and str(c.get("kind") or c.get("opt_type") or "").upper() == kd),
+                None,
+            )
+        tickets.append({
+            "variety": "NORMAL",
+            "tradingsymbol": (match or {}).get("symbol", f"{name}_{exp_iso}_{int(k_val)}{kd}"),
+            "symboltoken": (match or {}).get("token", ""),
+            "transactiontype": sd,
+            "exchange": exch,
+            "ordertype": "LIMIT",
+            "producttype": "NRML",
+            "duration": "DAY",
+            "price": str(round(float(lg["Prem"]), 1)),
+            "quantity": str(qty),
+            "leg_role": lg.get("Role", sd),
+        })
+
+    sec = get_runtime_secrets()
+    live_armed = (sec.get("ENABLE_LIVE_ORDERS") or "NO").strip().upper() == "YES"
+    if not (pin_ok and live_confirm and live_armed):
+        return {
+            "executed_live": False,
+            "mode": "DRY_RUN_TICKETS",
+            "reason": "Safety Lock active (Dry-Run Preview; BUY hedge wings ordered first).",
+            "tickets": tickets,
+        }
+
+    jwt, j_msg = get_angel_jwt(force=False)
+    if not jwt:
+        return {"executed_live": False, "mode": "AUTH_FAILED", "reason": j_msg, "tickets": tickets}
+
+    api_key = (sec.get("ANGEL_API_KEY") or "").strip()
+    placed = []
+    for tk in tickets:
+        if not tk["symboltoken"] or int(tk["quantity"]) <= 0:
+            placed.append({"symbol": tk["tradingsymbol"], "side": tk["transactiontype"], "ok": False, "msg": "Contract token missing"})
+            continue
+        try:
+            body = {k: v for k, v in tk.items() if k != "leg_role"}
+            req = urllib.request.Request(
+                "https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/placeOrder",
+                data=json.dumps(body).encode("utf-8"),
+                headers=_angel_headers(api_key, jwt),
+                method="POST",
+            )
+            resp = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8", "ignore"))
+            placed.append({
+                "symbol": tk["tradingsymbol"],
+                "side": tk["transactiontype"],
+                "qty": tk["quantity"],
+                "ok": bool(resp.get("status")),
+                "orderid": (resp.get("data") or {}).get("orderid", ""),
+                "msg": resp.get("message", ""),
+            })
+            time.sleep(0.25)
+        except Exception as exc:
+            placed.append({"symbol": tk["tradingsymbol"], "side": tk["transactiontype"], "ok": False, "msg": type(exc).__name__})
+
+    return {"executed_live": True, "mode": "LIVE_FNO_ORDERS_SENT", "results": placed, "tickets": tickets}
