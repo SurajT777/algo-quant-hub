@@ -1,14 +1,15 @@
-"""Quant CIO Copilot — Live Tool-Calling Institutional Finance Brain.
+"""Quant CIO Copilot — 10-Tool Live Institutional Finance Brain.
 
 Architecture (Anti-Hallucination & Zero-Guessing):
-1. Exposes 6 deterministic live quantitative tools reading `paper_ledger`, `trade_history`,
-   `client_baskets`, Angel SmartAPI, SMC V25, Swing Spectrum, Tax-Lot Harvester,
-   10,000-Session Option Time Machine, and multi-source Market Wire News.
+1. Exposes 10 deterministic live quantitative tools reading Cash FPI 150 ledger, Hedged Options
+   Desk + Auto-SL MTM, Mid-Month Shock Watchdog, NSE Event/Holiday Calendar, Tax-Lot Harvester,
+   Client True TWRR, Auto-Immune Audit, SMC V25, Valuation, and Daily IST News Archive.
 2. When `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY` is provided (via Secrets, `.env`,
    or session key), runs a stateless multi-step function-calling loop (`gemini-4-hydrogen` /
-   `gemini-3.6-flash` / `llama-3.3-70b-versatile`) grounded strictly in live tool outputs.
-3. Without any LLM API key, falls back transparently to a Deterministic Quant Tool Router that
-   executes the exact tools matching the user's question and reports raw live metrics honestly.
+   `gemini-3.8-flash` Interactions API with `gemini-2.5-flash` generateContent & Groq/OpenAI fallback)
+   and surfaces real API errors clearly if a key fails.
+3. Without any LLM API key, falls back transparently to a Deterministic Quant Tool Router grounded
+   100% in live desk data.
 """
 
 from datetime import datetime
@@ -43,13 +44,17 @@ from backtests.institutional_suite import (
     fetch_market_wire_news,
     fetch_stock_news_alerts,
     load_client_baskets,
+    load_daily_news_log,
 )
-from backtests.option_desk import build_hedged_option_plan
+from backtests.nse_calendar import assess_option_event_risk, assess_stock_corporate_events
+from backtests.option_desk import OPT_LEDGER_CSV, build_hedged_option_plan, evaluate_open_option_positions
 from backtests.paper_tracker import HISTORY_CSV, LEDGER_CSV, META_JSON, NAV_CSV, SIGNAL_CSV, get_mtm_snapshot
 
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-GEMINI_MODELS = ("gemini-4-hydrogen", "gemini-3.6-flash")
+GEMINI_GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+GEMINI_MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+FUNDS_JSON = ROOT / "backtests" / "funds_allocation.json"
 
 SYSTEM_PROMPT = (
     "You are Quant CIO, a ruthless institutional Indian Equity & Hedged Options Desk Copilot "
@@ -64,13 +69,30 @@ SYSTEM_PROMPT = (
 # -------------------- LIVE TOOL IMPLEMENTATIONS --------------------
 
 def tool_portfolio_snapshot() -> dict:
-    """Live Cash FPI 150 holdings, MTM NAV, Alpha vs NIFTY, idle cash, and next rebalance."""
+    """Live Cash FPI 150 holdings, Combined Desk Capital (Cash + Options), Alpha vs NIFTY, and Rebalance."""
     snap = get_mtm_snapshot()
     meta = json.loads(META_JSON.read_text(encoding="utf-8")) if META_JSON.exists() else {}
+    pools = {"stocks_cash_inr": 200000.0, "options_hedged_inr": 400000.0}
+    if FUNDS_JSON.exists():
+        try:
+            raw_p = json.loads(FUNDS_JSON.read_text(encoding="utf-8"))
+            pools = {k: float(raw_p.get(k, pools[k])) for k in pools}
+        except Exception:
+            pass
+    opt_df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame()
+    opt_open = int((opt_df["Status"] == "OPEN").sum()) if (not opt_df.empty and "Status" in opt_df.columns) else 0
+    opt_used = float(opt_df[opt_df["Status"] == "OPEN"]["Margin_Used_INR"].sum()) if opt_open > 0 else 0.0
+    opt_real = float(opt_df["Realized_PnL_INR"].sum()) if (not opt_df.empty and "Realized_PnL_INR" in opt_df.columns) else 0.0
+    opt_nav = pools["options_hedged_inr"] + opt_real
+    cash_nav = float(snap.get("nav_inr") or 0.0)
     return {
         "as_of": snap.get("as_of"),
         "regime": snap.get("regime"),
-        "nav_inr": snap.get("nav_inr"),
+        "nav_inr": cash_nav,
+        "options_pool_inr": opt_nav,
+        "options_open_count": opt_open,
+        "options_margin_used_inr": round(opt_used, 2),
+        "combined_desk_capital_inr": round(cash_nav + opt_nav, 2),
         "port_ret_pct": snap.get("port_ret_pct"),
         "nifty_close": snap.get("nifty_now", snap.get("nifty_close")),
         "alpha_pct": snap.get("alpha_pct"),
@@ -87,6 +109,7 @@ def tool_portfolio_snapshot() -> dict:
                 "Net_PnL_INR": h.get("Net_PnL_INR", 0.0),
                 "Net_PnL_Pct": h.get("Net_PnL_Pct", 0.0),
                 "Dist_EMA200_Pct": h.get("Dist_EMA200_Pct", 0.0),
+                "Stock_INR": h.get("Stock_INR", 0.0),
             }
             for h in snap.get("holdings", [])
         ],
@@ -139,12 +162,14 @@ def tool_tax_lot_audit() -> dict:
 
 
 def tool_options_desk_and_timemachine(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bool = False) -> dict:
-    """0% Naked hedged option plan, event guardrails & 10,000-Session Monte Carlo Time Machine odds."""
+    """0% Naked active option positions + MTM, hedged weekly setup & 10k Monte Carlo Time Machine odds."""
     sym = str(symbol or "NIFTY").strip().upper()
     plan = build_hedged_option_plan(sym, dte=int(dte), tail_hedge=bool(tail_hedge))
     tm = run_option_time_machine(sym, plan, n_sims=10000, seed=19)
+    opt_eval = evaluate_open_option_positions(auto_close=False)
     return {
         "symbol": plan.get("symbol"),
+        "chain_expiry": plan.get("chain_expiry"),
         "spot": plan.get("spot"),
         "vix": plan.get("vix"),
         "lot_size": plan.get("lot_size"),
@@ -154,9 +179,12 @@ def tool_options_desk_and_timemachine(symbol: str = "NIFTY", dte: int = 5, tail_
         "net_credit_inr": plan.get("net_credit_inr"),
         "max_profit_inr": plan.get("max_profit_inr"),
         "max_loss_inr": plan.get("max_loss_inr"),
+        "risk_reward_ratio": plan.get("risk_reward_ratio"),
+        "breakevens": plan.get("breakevens"),
         "sl_trigger_inr": plan.get("sl_trigger_inr"),
         "est_margin_inr": plan.get("est_margin_inr"),
         "legs": plan.get("legs"),
+        "open_positions": opt_eval.get("open_rows") or [],
         "time_machine_10k": tm,
     }
 
@@ -186,6 +214,82 @@ def tool_market_compass_and_wire() -> dict:
     }
 
 
+def tool_midmonth_shock_audit() -> dict:
+    """Mid-Month Stock Risk Watchdog: RVOL(20), 3D RS vs NIFTY, EMA50/200 breaks, and Profit/Crash flags."""
+    snap = get_mtm_snapshot()
+    h_fmt = [
+        {
+            "Symbol": h["Symbol"],
+            "PnL_Pct": h.get("Net_PnL_Pct", 0.0),
+            "Dist_E200": h.get("Dist_EMA200_Pct", 0.0),
+            "Value": h.get("Stock_INR", 0.0),
+            "Day_Pct": 0.0,
+        }
+        for h in snap.get("holdings", [])
+    ]
+    shock_map = compute_daily_shock_metrics([x["Symbol"] for x in h_fmt])
+    alerts = evaluate_midmonth_stock_alerts(h_fmt, float(snap.get("nav_inr") or 200000.0), shock_metrics=shock_map)
+    flagged = [a for a in alerts if a.get("Flag") != "OK"]
+    return {"total_holdings": len(alerts), "flagged_count": len(flagged), "flagged": flagged, "all_alerts": alerts}
+
+
+def tool_event_calendar_and_holidays() -> dict:
+    """Upcoming Macro Events (Budget, RBI MPC, US Fed), NSE Holidays (45D) & Held-Stock Q3 Results (21D)."""
+    macro = assess_option_event_risk(cal_dte=45)
+    base_d = datetime.strptime(str(macro.get("start_date") or datetime.now().strftime("%Y-%m-%d"))[:10], "%Y-%m-%d").date()
+    ev_list = []
+    for ev in (macro.get("events_in_window") or macro.get("upcoming_events") or []):
+        row = dict(ev)
+        if row.get("days_away") is None and row.get("date"):
+            try:
+                row["days_away"] = (datetime.strptime(str(row["date"])[:10], "%Y-%m-%d").date() - base_d).days
+            except Exception:
+                row["days_away"] = "--"
+        ev_list.append(row)
+    snap = get_mtm_snapshot()
+    corp = []
+    for h in snap.get("holdings", []):
+        res = assess_stock_corporate_events(h["Symbol"], cal_dte=21)
+        for ev in res.get("upcoming", []):
+            corp.append({"Symbol": h["Symbol"], "Event": ev.get("name"), "Date": ev.get("date"), "Impact": ev.get("impact")})
+    return {
+        "macro_level": macro.get("level"),
+        "macro_events": ev_list,
+        "nse_holidays": macro.get("holidays_in_window") or [],
+        "stock_corp_events_21d": corp,
+    }
+
+
+def tool_daily_news_archive(sentiment_filter: str = "ALL") -> dict:
+    """Read today's deduplicated IST News Log archive filtered by ALL / NEGATIVE / POSITIVE / NEUTRAL."""
+    log = load_daily_news_log()
+    items = log.get("items") or fetch_market_wire_news(limit=18)
+    flt = str(sentiment_filter or "ALL").upper()
+    out = []
+    for it in items:
+        tg = str(it.get("Tag", ""))
+        if flt == "NEGATIVE" and "NEGATIVE" not in tg and "MIXED" not in tg:
+            continue
+        if flt == "POSITIVE" and "POSITIVE" not in tg:
+            continue
+        if flt == "NEUTRAL" and "NEUTRAL" not in tg:
+            continue
+        out.append(it)
+    return {"date": log.get("date"), "updated_ist": log.get("updated_ist"), "total_logged": len(items), "returned": len(out[:15]), "items": out[:15]}
+
+
+def tool_auto_immune_integrity() -> dict:
+    """Run live 5-check Auto-Immune Mathematical Integrity Passport across Cash & Options."""
+    snap = get_mtm_snapshot()
+    holdings = [
+        {"Symbol": h["Symbol"], "Qty": h["Qty"], "Entry": h.get("Entry", 0.0), "LTP": h.get("LTP", 0.0), "Value": h.get("Stock_INR", 0.0)}
+        for h in snap.get("holdings", [])
+    ]
+    opt_plan = build_hedged_option_plan("NIFTY", dte=5)
+    ia = run_auto_immune_audit(holdings, float(snap.get("nav_inr") or 0.0), float(snap.get("deployed_inr") or 0.0), float(snap.get("idle_cash_inr") or 0.0), opt_plan=opt_plan, uoa_rows=None)
+    return ia
+
+
 TOOL_MAP = {
     "tool_portfolio_snapshot": tool_portfolio_snapshot,
     "tool_stock_deep_dive": tool_stock_deep_dive,
@@ -193,13 +297,17 @@ TOOL_MAP = {
     "tool_options_desk_and_timemachine": tool_options_desk_and_timemachine,
     "tool_clients_and_twrr": tool_clients_and_twrr,
     "tool_market_compass_and_wire": tool_market_compass_and_wire,
+    "tool_midmonth_shock_audit": tool_midmonth_shock_audit,
+    "tool_event_calendar_and_holidays": tool_event_calendar_and_holidays,
+    "tool_daily_news_archive": tool_daily_news_archive,
+    "tool_auto_immune_integrity": tool_auto_immune_integrity,
 }
 
 GEMINI_TOOL_DECLS = [
     {
         "type": "function",
         "name": "tool_portfolio_snapshot",
-        "description": "Get live FPI 150 Cash portfolio holdings, MTM NAV, Alpha vs NIFTY, idle cash, and next rebalance countdown.",
+        "description": "Get live FPI 150 Cash holdings, Combined Desk Capital (Cash + Options), Alpha vs NIFTY, idle cash, and next rebalance countdown.",
         "parameters": {"type": "object", "properties": {}},
     },
     {
@@ -217,7 +325,7 @@ GEMINI_TOOL_DECLS = [
     {
         "type": "function",
         "name": "tool_options_desk_and_timemachine",
-        "description": "Get 0% Naked hedged option spread (NIFTY/BANKNIFTY/stock) + Event Guard + 10,000-Session Monte Carlo Time Machine odds.",
+        "description": "Get active Open Hedged Option Positions + Live Net MTM + weekly hedged spread plan + Event Guard + 10,000-Session Monte Carlo Time Machine odds.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -239,6 +347,33 @@ GEMINI_TOOL_DECLS = [
         "description": "Get Market Compass regime (NIFTY/BANKNIFTY vs EMA20, Breadth%) and latest Good/Bad sentiment headlines from verified financial wires.",
         "parameters": {"type": "object", "properties": {}},
     },
+    {
+        "type": "function",
+        "name": "tool_midmonth_shock_audit",
+        "description": "Scan open holdings for RVOL spikes, 3D Relative Strength breakdowns, EMA50/200 breaks, crash warnings, or spike trim candidates.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "tool_event_calendar_and_holidays",
+        "description": "Get upcoming Macro Events (Union Budget, RBI MPC, US Fed), NSE market holidays (45D), and held-stock corporate results/ex-dates (21D).",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "tool_daily_news_archive",
+        "description": "Inspect today's deduplicated IST News Log archive filtered by ALL, NEGATIVE, POSITIVE, or NEUTRAL.",
+        "parameters": {
+            "type": "object",
+            "properties": {"sentiment_filter": {"type": "string", "description": "ALL, NEGATIVE, POSITIVE, or NEUTRAL"}},
+        },
+    },
+    {
+        "type": "function",
+        "name": "tool_auto_immune_integrity",
+        "description": "Run the 5 live mathematical integrity checks (NAV Conservation Law, Zero-NaN prices, 0% Naked symmetry, PCR bounds, NSE F&O master validation).",
+        "parameters": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -252,22 +387,78 @@ def _run_tool(name: str, args: dict | None = None) -> dict:
         return {"error": f"{name} failed: {type(exc).__name__}: {exc}"}
 
 
-def _call_gemini_interactions(prompt: str, history: list[dict], api_key: str) -> tuple[str, list[str], str] | None:
-    """Stateless Gemini v1beta/interactions loop with native function calling."""
-    hist_input: list[dict] = []
-    for msg in history[-6:]:
-        role = "user_input" if msg.get("role") == "user" else "model_output"
-        txt = str(msg.get("content") or "").strip()
-        if txt:
-            if msg.get("role") == "user":
-                hist_input.append({"type": "user_input", "content": [{"type": "text", "text": txt}]})
-            else:
-                hist_input.append({"type": "text", "text": txt})
-    # Start fresh stateless interaction with context summary + current query cleanly formatted
+def _extract_gemini_text(data: dict) -> str:
+    """Extract text cleanly across both May-2026 `steps` (`model_output.content[].text`) and legacy `outputs`."""
+    chunks: list[str] = []
+    for item in (data.get("steps") or []) + (data.get("outputs") or []):
+        if not isinstance(item, dict):
+            continue
+        tp = item.get("type")
+        if tp == "text" and item.get("text"):
+            chunks.append(str(item["text"]))
+        elif tp == "model_output":
+            for blk in item.get("content") or []:
+                if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
+                    chunks.append(str(blk["text"]))
+        elif item.get("text") and tp not in ("thought", "function_call"):
+            chunks.append(str(item["text"]))
+    return "\n".join(c for c in chunks if c.strip()).strip() or str(data.get("output_text") or "").strip()
+
+
+def _call_gemini_generate_content(prompt: str, history: list[dict], api_key: str) -> tuple[str, list[str], str] | None:
+    """Standard Gemini generateContent fallback (gemini-2.5-flash) with function calling for standard keys."""
+    fc_decls = [{"name": t["name"], "description": t["description"], "parameters": t["parameters"]} for t in GEMINI_TOOL_DECLS]
+    contents: list[dict] = []
+    for m in history[-4:]:
+        if m.get("role") in ("user", "assistant") and m.get("content"):
+            contents.append({"role": "user" if m["role"] == "user" else "model", "parts": [{"text": str(m["content"])[:700]}]})
+    contents.append({"role": "user", "parts": [{"text": prompt}]})
+
+    tools_called: list[str] = []
+    try:
+        for _ in range(4):
+            body = {
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": contents,
+                "tools": [{"functionDeclarations": fc_decls}],
+            }
+            req = urllib.request.Request(
+                f"{GEMINI_GENERATE_URL}?key={api_key}",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=28) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+            cand = ((data.get("candidates") or [{}])[0]).get("content") or {}
+            parts = cand.get("parts") or []
+            fcs = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
+            if not fcs:
+                txt = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")).strip()
+                if txt:
+                    return txt, tools_called, "Gemini (gemini-2.5-flash)"
+                return None
+            contents.append({"role": "model", "parts": parts})
+            resp_parts = []
+            for fc in fcs:
+                fn_name = str(fc.get("name") or "")
+                fn_args = fc.get("args") or {}
+                tools_called.append(f"{fn_name}({json.dumps(fn_args)})" if fn_args else fn_name)
+                res_obj = _run_tool(fn_name, fn_args)
+                resp_parts.append({"functionResponse": {"name": fn_name, "response": {"output": json.dumps(res_obj, default=str)[:14000]}}})
+            contents.append({"role": "user", "parts": resp_parts})
+    except Exception:
+        return None
+    return None
+
+
+def _call_gemini_interactions(prompt: str, history: list[dict], api_key: str) -> tuple[str | None, list[str], str, str]:
+    """Stateless Gemini v1beta/interactions loop with generateContent fallback & clear error status."""
     prior_ctx = "\n".join(f"{m.get('role', 'user').upper()}: {str(m.get('content', ''))[:400]}" for m in history[-4:] if m.get("content"))
     full_user_text = f"Prior conversation:\n{prior_ctx}\n\nCurrent Request: {prompt}" if prior_ctx else prompt
 
     tools_called: list[str] = []
+    last_err = ""
     for model_id in GEMINI_MODELS:
         conv: list[dict] = [{"type": "user_input", "content": [{"type": "text", "text": full_user_text}]}]
         try:
@@ -291,10 +482,9 @@ def _call_gemini_interactions(prompt: str, history: list[dict], api_key: str) ->
                 conv.extend(steps)
                 fc_steps = [s for s in steps if s.get("type") == "function_call"]
                 if not fc_steps:
-                    txt_parts = [str(s.get("text") or "") for s in steps if s.get("type") == "text"]
-                    out_txt = "\n".join(p for p in txt_parts if p.strip()).strip() or str(data.get("output_text") or "").strip()
+                    out_txt = _extract_gemini_text(data)
                     if out_txt:
-                        return out_txt, tools_called, f"Gemini ({model_id})"
+                        return out_txt, tools_called, f"Gemini ({model_id})", ""
                     break
                 for fc in fc_steps:
                     fn_name = str(fc.get("name") or "")
@@ -307,9 +497,17 @@ def _call_gemini_interactions(prompt: str, history: list[dict], api_key: str) ->
                         "call_id": fc.get("id", ""),
                         "result": [{"type": "text", "text": json.dumps(res_obj, default=str)[:14000]}],
                     })
-        except Exception:
+        except urllib.error.HTTPError as he:
+            last_err = f"Gemini HTTP {he.code} on {model_id}"
             continue
-    return None
+        except Exception as exc:
+            last_err = f"Gemini {type(exc).__name__}"
+            continue
+
+    gc = _call_gemini_generate_content(prompt, history, api_key)
+    if gc:
+        return gc[0], gc[1], gc[2], ""
+    return None, tools_called, "", last_err or "Gemini API call failed"
 
 
 def _call_groq_or_openai(prompt: str, history: list[dict], api_key: str, url: str, model_id: str, label: str) -> tuple[str, list[str], str] | None:
@@ -365,12 +563,17 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
 
     # Extract explicit UPPERCASE NSE symbol (preserving original casing so prose like 'Show'/'Deep' isn't treated as tickers)
     stop_w = {
-        "NIFTY", "BANKNIFTY", "FINNIFTY", "BUY", "SELL", "HOLD", "SL", "TGT", "TARGET", "STCG", "LTCG",
-        "TWRR", "FPI", "INR", "SIP", "ETF", "API", "AI", "RSI", "EMA", "ATR", "SMC", "VIX", "PCR", "OI",
-        "ALL", "AND", "FOR", "THE", "HOW", "WHY", "WHAT", "KYA", "HAI", "KAR", "BATAO", "DIKHAO", "JARVIS",
-        "TAX", "NEWS", "RISK", "MARCH", "CASH", "CALL", "PUT", "CE", "PE", "HEDGED", "CLIENT", "BASKET",
-        "SHOW", "GIVE", "CHECK", "DEEP", "DIVE", "RISK", "FULL", "BRIEF", "SUMMARY", "STATUS", "ODDS",
-        "QUANT", "CIO", "POSITIVE", "NEGATIVE", "NEUTRAL", "COPILOT",
+        "NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX", "INDIAVIX", "BUY", "SELL", "HOLD", "SL", "TGT", "TARGET",
+        "STCG", "LTCG", "TWRR", "XIRR", "CAGR", "FPI", "INR", "USD", "SIP", "ETF", "API", "AI", "RSI", "EMA",
+        "ATR", "SMC", "VIX", "PCR", "OI", "UOA", "RVOL", "VAR", "P05", "MTM", "PNL", "NAV", "AUM", "ROE", "ROCE",
+        "PE", "PB", "PEG", "DE", "FOMC", "RBI", "FED", "NSE", "BSE", "SEBI", "GDP", "CPI", "WPI", "IPO", "FNO",
+        "DTE", "ATM", "OTM", "ITM", "NCLT", "MCP", "LLM", "SDK", "REST", "HTML", "CSV", "JSON", "PDF", "VWAP",
+        "OBV", "MACD", "BOLL", "BUDGET", "ANGEL", "FYERS", "TELEGRAM", "ALL", "AND", "FOR", "THE", "HOW", "WHY",
+        "WHAT", "KYA", "HAI", "KAR", "BATAO", "DIKHAO", "JARVIS", "TAX", "NEWS", "RISK", "MARCH", "CASH", "CALL",
+        "PUT", "CE", "PE", "HEDGED", "HEDGE", "CLIENT", "BASKET", "SHOW", "GIVE", "CHECK", "DEEP", "DIVE", "FULL",
+        "BRIEF", "SUMMARY", "STATUS", "ODDS", "QUANT", "CIO", "POSITIVE", "NEGATIVE", "NEUTRAL", "COPILOT",
+        "LIVE", "OPEN", "CLOSE", "TRADE", "TRADES", "ACTIVE", "WEEKLY", "DAILY", "MONTHLY", "COMBINED", "DESK",
+        "OPTIONS", "STOCKS", "SYSTEM", "AUTO", "IMMUNE", "BROKER", "TOKEN", "TODAY", "SCAN", "EVENTS", "EVENT",
     }
     raw_caps = re.findall(r"\b[A-Z][A-Z0-9&-]{2,14}\b", q)
     cand_syms = [t for t in raw_caps if t not in stop_w]
@@ -408,16 +611,51 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
         op = tool_options_desk_and_timemachine(sym_o, dte=5, tail_hedge=tail_f)
         tools_used.append(f"tool_options_desk_and_timemachine({sym_o})")
         tm = op.get("time_machine_10k") or {}
+        open_pos = op.get("open_positions") or []
+        open_lines = "\n".join(
+            f"- **ACTIVE ALGO `{p['Trade_ID']}`** ({p['Strategy']} · Exp {p['Expiry']}): Credit ₹{p['Credit_INR']:,.2f} | **Live Net MTM ₹{p['Live_Net_MTM']:+,.2f}** | Auto SL `₹{p['SL_Trigger_INR']:,.0f}` | Margin ₹{p['Margin_INR']:,.0f}"
+            for p in open_pos
+        )
         tm_s = (
-            f"10,000-Session Time Machine: **{tm.get('verdict')}** (`{tm.get('expiry_win_pct')}%` expiry win, `{tm.get('hist_win_pct')}%` 1Y history win, SL hit `{tm.get('sl_hit_pct')}%`, E[PnL] ₹{tm.get('expected_pnl_inr'):+,.0f}, P05 Tail ₹{tm.get('p05_var_inr'):,.0f})"
+            f"10k Time Machine: **{tm.get('verdict')}** (`{tm.get('expiry_win_pct')}%` MC win, **`{tm.get('hist_win_pct')}%` 1Y real win**, SL `{tm.get('sl_hit_pct')}%`, P05 VaR ₹{(tm.get('p05_var_inr') or 0.0):,.0f})"
             if tm.get("ok") else "Time Machine: Flat / Standby"
         )
         sections.append(
-            f"### 🛡️ Hedged Options Desk ({op['symbol']} · 0% Naked Enforced)\n"
-            f"- Spot ₹{op['spot']:,.2f} · VIX **{op['vix']}** · Lot **{op['lot_size']}** · Setup **{op['strategy']}** ({op['regime']})\n"
-            f"- Net Credit/Debit: **₹{op['net_credit_inr']:+,.2f}** · Max Loss Cap: **-₹{op['max_loss_inr']:,.2f}** · Est Margin: **₹{op['est_margin_inr']:,.2f}**\n"
-            f"- {tm_s}"
+            f"### 🛡️ Hedged Options Desk ({op['symbol']} · Exp {op.get('chain_expiry', '--')} · 0% Naked)\n"
+            + (f"{open_lines}\n" if open_lines else "- Active Open Trades: 0 (Standby until next Auto Cycle)\n")
+            + f"- Spot ₹{op['spot']:,.2f} · VIX **{op['vix']}** · Setup **{op['strategy']}** (R:R `1:{op.get('risk_reward_ratio', '--')}` · Credit `₹{op['net_credit_inr']:+,.2f}` vs Max Risk `-₹{op['max_loss_inr']:,.2f}`)\n"
+            + f"- {tm_s}"
         )
+
+    if any(w in ql for w in ("shock", "alert", "weak", "crash", "rvol", "trim", "guard", "watchdog")):
+        sh = tool_midmonth_shock_audit()
+        tools_used.append("tool_midmonth_shock_audit")
+        if sh["flagged_count"] == 0:
+            sections.append(f"### ⚡ Mid-Month Stock Watchdog ({sh['total_holdings']} Holdings)\n- Sabhi {sh['total_holdings']} holdings **OK** hain (koi EMA200 break ya -10%/RVOL shock flag nahi).")
+        else:
+            s_lines = "\n".join(f"- **{f['Symbol']} [{f['Flag']}]**: {f['Note']} -> *{f['Action_Hint']}*" for f in sh["flagged"])
+            sections.append(f"### ⚡ Mid-Month Stock Watchdog ({sh['flagged_count']} Flagged)\n{s_lines}")
+
+    if any(w in ql for w in ("event", "budget", "holiday", "holidays", "rbi", "fed", "fomc", "result", "earnings", "calendar")):
+        ev = tool_event_calendar_and_holidays()
+        tools_used.append("tool_event_calendar_and_holidays")
+        m_lines = "\n".join(f"- Macro: **{m['name']}** ({m['date']}, {m['days_away']}d · `{m.get('impact')}`)" for m in ev.get("macro_events", [])[:4]) or "- No major macro events in 45D"
+        h_lines = "\n".join(f"- NSE Holiday: **{h.get('name')}** ({h.get('date')})" for h in ev.get("nse_holidays", [])[:2])
+        c_lines = "\n".join(f"- Corp Result/Action: **{c['Symbol']}** {c['Event']} ({c['Date']})" for c in ev.get("stock_corp_events_21d", [])[:4])
+        sections.append("\n".join(x for x in ("### 📅 Macro Events, NSE Holidays & Stock Results", m_lines, h_lines, c_lines) if x))
+
+    if any(w in ql for w in ("audit", "immune", "integrity", "invariant", "verify", "math")):
+        ia = tool_auto_immune_integrity()
+        tools_used.append("tool_auto_immune_integrity")
+        c_lines = "\n".join(f"- **{'PASS ✅' if c['ok'] else 'WARN ⚠️'} {c['check']}**: {c['detail']}" for c in ia.get("checks", []))
+        sections.append(f"### 🩺 Auto-Immune Mathematical Audit ({ia.get('status')} · Git `{ia.get('git_sha')}`)\n{c_lines}")
+
+    if any(w in ql for w in ("archive", "news log", "aaj", "risk news", "negative news", "wire")):
+        flt = "NEGATIVE" if any(w in ql for w in ("negative", "bad", "risk", "crash", "bearish")) else ("POSITIVE" if "positive" in ql else "ALL")
+        nw = tool_daily_news_archive(flt)
+        tools_used.append(f"tool_daily_news_archive({flt})")
+        n_lines = "\n".join(f"- `{it.get('Pub_IST', '--')}` **{it['Tag']}** ({it.get('Impact', '')}) [{it['Source']}]: {it['Title'][:95]}" for it in nw.get("items", [])[:6])
+        sections.append(f"### 📰 Today's Verified News Archive ({nw.get('date')} · {nw.get('total_logged')} Unique Today)\n{n_lines}")
 
     if any(w in ql for w in ("client", "twrr", "roster", "deposit", "withdraw", "split")):
         cl = tool_clients_and_twrr()
@@ -449,7 +687,7 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
             f"- Catalyst News: {n_txt}"
         )
 
-    if any(w in ql for w in ("news", "compass", "market", "wire", "sentiment", "cnbc", "macro")):
+    if any(w in ql for w in ("compass", "market", "sentiment", "cnbc", "breadth")):
         mw = tool_market_compass_and_wire()
         tools_used.append("tool_market_compass_and_wire")
         w_lines = "\n".join(f"- **{x['Tag']}** [{x['Source']}]: {x['Title'][:90]}" for x in mw.get("wire_headlines", [])[:4])
@@ -457,7 +695,7 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
             f"### 🧭 Market Compass & Live Wire ({mw['compass_regime']} · Breadth {mw['breadth_pct']}%)\n{w_lines}"
         )
 
-    if (not sections) or any(w in ql for w in ("portfolio", "summary", "brief", "holdings", "nav", "alpha", "risk", "rebalance")):
+    if (not sections) or any(w in ql for w in ("portfolio", "summary", "brief", "holdings", "nav", "alpha", "rebalance")):
         tools_used.insert(0, "tool_portfolio_snapshot")
         h_lines = "\n".join(
             f"- **{h['Symbol']}** x{h['Qty']} @ ₹{h['Entry']:,.2f} -> LTP ₹{h['LTP']:,.2f} (`{h['Net_PnL_Pct']:+.2f}%` | vs EMA200 `{h['Dist_EMA200_Pct']:+.1f}%`)"
@@ -466,14 +704,14 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
         reb = held_snap.get("next_rebalance") or {}
         sections.insert(
             0,
-            f"### 📊 Live Desk Brief ({held_snap['as_of']} · NIFTY {held_snap['regime']})\n"
-            f"- Stocks Cash NAV: **₹{held_snap['nav_inr']:,.2f}** (`{held_snap['port_ret_pct']:+.2f}%` vs NIFTY Alpha **`{held_snap['alpha_pct']:+.2f}%`**) · Idle Cash: ₹{held_snap['unallocated_cash_inr']:,.2f}\n"
-            f"- Next Month-End Rebalance: **{reb.get('date')}** (`{reb.get('sessions_left')}T` sessions left)\n"
+            f"### 📊 Combined Desk Brief ({held_snap['as_of']} · NIFTY {held_snap['regime']})\n"
+            f"- **Combined Desk Capital: ₹{held_snap['combined_desk_capital_inr']:,.2f}** (Cash NAV ₹{held_snap['nav_inr']:,.2f} `{held_snap['port_ret_pct']:+.2f}%` vs NIFTY Alpha **`{held_snap['alpha_pct']:+.2f}%`** · Options Pool ₹{held_snap['options_pool_inr']:,.0f} `{held_snap['options_open_count']} Open`, Margin Used ₹{held_snap['options_margin_used_inr']:,.0f})\n"
+            f"- Next Cash Rebalance: **{reb.get('date')}** (`{reb.get('sessions_left')}T` sessions left)\n"
             f"{h_lines}",
         )
 
-    footer = "\n\n*Mode: Deterministic Quant CIO Brain (Add `GEMINI_API_KEY` or `GROQ_API_KEY` for conversational LLM synthesis). Analytical desk metrics only — not investment advice.*"
-    return "\n\n".join(sections) + footer, tools_used, "Local Quant Tool Brain (Zero-Key)"
+    footer = "\n\n*Mode: 10-Tool Deterministic Quant CIO Brain (Optional Gemini / Groq key adds conversational synthesis). Analytical desk metrics only.*"
+    return "\n\n".join(sections) + footer, tools_used, "Quant CIO 10-Tool Engine (Zero-Key)"
 
 
 def get_jarvis_capabilities() -> dict:
@@ -491,7 +729,7 @@ def get_jarvis_capabilities() -> dict:
 
 
 def ask_jarvis(prompt: str, history: list[dict] | None = None, session_api_key: str = "", provider_hint: str = "AUTO") -> dict:
-    """Ask J.A.R.V.I.S. with live function-calling tools (Gemini -> Groq -> OpenAI -> Deterministic Quant)."""
+    """Ask Quant CIO with 10 live function-calling tools (Gemini -> Groq -> OpenAI -> 10-Tool Quant Engine)."""
     sec = get_runtime_secrets()
     hist = list(history or [])
     key_ovr = (session_api_key or "").strip()
@@ -501,16 +739,25 @@ def ask_jarvis(prompt: str, history: list[dict] | None = None, session_api_key: 
     oai_key = key_ovr if (key_ovr.startswith("sk-") or provider_hint == "OPENAI") else (sec.get("OPENAI_API_KEY") or "").strip()
 
     res = None
+    llm_error = ""
     if gem_key and provider_hint in ("AUTO", "GEMINI"):
-        res = _call_gemini_interactions(prompt, hist, gem_key)
+        g_txt, g_tools, g_eng, g_err = _call_gemini_interactions(prompt, hist, gem_key)
+        if g_txt:
+            res = (g_txt, g_tools, g_eng)
+        elif g_err:
+            llm_error = g_err
     if res is None and groq_key and provider_hint in ("AUTO", "GROQ"):
         res = _call_groq_or_openai(prompt, hist, groq_key, GROQ_URL, "llama-3.3-70b-versatile", "Groq")
+        if res is None and not llm_error:
+            llm_error = "Groq API error (check key/rate limit)"
     if res is None and oai_key and provider_hint in ("AUTO", "OPENAI"):
         res = _call_groq_or_openai(prompt, hist, oai_key, "https://api.openai.com/v1/chat/completions", "gpt-4o-mini", "OpenAI")
+        if res is None and not llm_error:
+            llm_error = "OpenAI API error (check key/billing)"
 
     if res is None:
         ans, tools_used, engine = _deterministic_jarvis(prompt)
-        return {"answer": ans, "tools_used": tools_used, "engine": engine, "llm_used": False}
+        return {"answer": ans, "tools_used": tools_used, "engine": engine, "llm_used": False, "llm_error": llm_error}
 
     ans, tools_used, engine = res
-    return {"answer": ans, "tools_used": tools_used, "engine": engine, "llm_used": True}
+    return {"answer": ans, "tools_used": tools_used, "engine": engine, "llm_used": True, "llm_error": ""}

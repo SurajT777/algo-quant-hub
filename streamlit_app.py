@@ -421,13 +421,27 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     border-color: {t['border']} !important;
     border-radius: 10px !important;
   }}
+  [data-testid="stNumberInput"] input::placeholder,
+  [data-testid="stTextInput"] input::placeholder {{
+    color: {t['muted']} !important;
+    opacity: 0.9 !important;
+  }}
   [data-testid="stExpander"] {{
     background: {t['surface']} !important;
     border: 1px solid {t['border']} !important;
     border-radius: 14px !important;
   }}
-  [data-testid="stExpander"] summary p {{
+  [data-testid="stExpander"] summary,
+  [data-testid="stExpander"] details > summary {{
+    background: {t['surface2']} !important;
     color: {t['text']} !important;
+    border-radius: 12px !important;
+  }}
+  [data-testid="stExpander"] summary p,
+  [data-testid="stExpander"] summary span,
+  [data-testid="stExpander"] summary svg {{
+    color: {t['text']} !important;
+    fill: {t['text']} !important;
     font-weight: 600 !important;
   }}
   [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) {{
@@ -647,9 +661,31 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   [data-testid="stChatMessage"] *, [data-testid="stChatMessage"] p, [data-testid="stChatMessage"] li {{
     color: {t['text']} !important;
   }}
+  [data-testid="stBottom"],
+  [data-testid="stBottom"] > div,
+  [data-testid="stBottomBlockContainer"] {{
+    background: {t['bg']} !important;
+    border-top: 1px solid {t['border']} !important;
+  }}
+  [data-testid="stChatInput"],
+  [data-testid="stChatInput"] > div {{
+    background: {t['surface']} !important;
+    border: 1px solid {t['border']} !important;
+    border-radius: 16px !important;
+  }}
   [data-testid="stChatInput"] textarea {{
-    background: {t['surface']} !important; color: {t['text']} !important;
-    border: 1px solid {t['border']} !important; border-radius: 14px !important;
+    background: {t['surface']} !important;
+    color: {t['text']} !important;
+    caret-color: {t['accent']} !important;
+  }}
+  [data-testid="stChatInput"] textarea::placeholder {{
+    color: {t['muted']} !important;
+    opacity: 0.92 !important;
+  }}
+  [data-testid="stChatInputSubmitButton"],
+  [data-testid="stChatInputSubmitButton"] svg {{
+    color: {t['accent']} !important;
+    fill: {t['accent']} !important;
   }}
 </style>
 """
@@ -2569,56 +2605,58 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         caps = get_jarvis_capabilities()
         sess_key = st.session_state.get("jarvis_api_key", "")
         has_any_llm = bool(caps["llm_ready"] or str(sess_key).strip())
-        brain_badge = "LIVE LLM + 6 QUANT TOOLS" if has_any_llm else "LOCAL QUANT TOOL BRAIN (ZERO-KEY)"
+        brain_badge = f"LIVE LLM + {caps['tool_count']} QUANT TOOLS" if has_any_llm else f"{caps['tool_count']}-TOOL DETERMINISTIC QUANT ENGINE"
         brain_pill = "pill-g" if has_any_llm else "pill-a"
         render_html(
-            f'<div class="aq-card" style="margin-bottom:12px;">'
+            f'<div class="aq-card" style="margin-bottom:10px;">'
             f'<div class="aq-card-hd"><span>📊 Quant CIO — Institutional Desk Copilot ({caps["tool_count"]} Live Tools Wired)</span><span class="pill {brain_pill}">{brain_badge}</span></div>'
-            f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.6;">'
-            f'Generic chatbot nahi: har sawaal par real-time <strong>Portfolio Ledger</strong>, <strong>Stock ATR/SMC V25/TM-RVOL/Valuation</strong>, '
-            f'<strong>India Tax-Lot Harvester</strong>, <strong>Options 10,000-Session Time Machine</strong>, <strong>Client True TWRR</strong> aur <strong>Market Compass &amp; Wire</strong> tools call karke verified figures deta hai.'
+            f'<div style="font-size:12.2px;color:var(--aq-muted);line-height:1.55;">'
+            f'Zero-fluff copilot: har sawaal par real-time Cash + Options Ledgers, ATR/SMC/Valuation, Mid-Month Shocks, NSE 45D Events, Tax Harvester, True TWRR, Auto-Immune Audit aur Daily IST News Archive verify karta hai.'
             f'</div></div>'
         )
 
-        with st.expander("🔑 Optional Live LLM Brain (Gemini / Groq / OpenAI Key — Session Only)", expanded=not has_any_llm):
+        with st.expander("🔑 Connect Optional LLM Brain (Gemini / Groq / OpenAI — Collapsed by Default)", expanded=False):
             jc1, jc2 = st.columns([1.0, 2.2], gap="small")
             with jc1:
                 prov_hint = st.selectbox("LLM Provider", ["AUTO", "GEMINI", "GROQ", "OPENAI"], key="jarvis_provider")
             with jc2:
                 st.text_input(
-                    "Paste API Key (Stored only in memory for this session; never written to Git)",
+                    "Paste API Key (Session memory only — never written to Git)",
                     type="password",
-                    placeholder="AIza... (Gemini) ya gsk_... (Groq) ya sk-... (OpenAI) — Optional",
+                    placeholder="AIza... (Gemini) | gsk_... (Groq) | sk-... (OpenAI)",
                     key="jarvis_api_key",
                 )
             st.caption(
                 f"Configured Secrets -> Gemini: {'YES ✅' if caps['gemini'] else 'NO'} · "
                 f"Groq: {'YES ✅' if caps['groq'] else 'NO'} · "
                 f"OpenAI: {'YES ✅' if caps['openai'] else 'NO'} · "
-                "Zero-Key mode bhi 100% live deterministic quant answers deta hai."
+                "Zero-Key mode mein bhi 10 live deterministic quant tools active hain."
             )
 
         if "jarvis_msgs" not in st.session_state:
             st.session_state["jarvis_msgs"] = []
 
         q_prompts = [
-            ("📊 Portfolio & Alpha Brief", "Give full live portfolio summary, alpha vs NIFTY, and next rebalance session countdown."),
+            ("📊 Combined Desk Brief", "Give combined desk brief (Cash NAV + Options Pool + Alpha vs NIFTY + next rebalance)."),
+            ("⚠️ Shock & 45D Events", "Scan all open holdings for mid-month shocks, RVOL spikes, upcoming Budget/Fed/RBI events & Q3 results."),
+            ("🛡️ Active Options & Odds", "Check active open option trade MTM, SL trigger, and 10,000-session Time Machine odds."),
             ("🧾 Tax Harvester (Mar 31)", "Audit STCG 20% vs LTCG 12.5% tax lots before March 31 and show tax-loss shield."),
-            ("🛡️ NIFTY Hedge + Time Machine", "Check NIFTY hedged option spread + 10,000-session Time Machine odds today."),
-            ("👥 Client TWRR & Diffs", "Show all saved client baskets, true deposit-adjusted TWRR, and diff orders."),
-            ("🧭 Market Compass & Wire", "Show live Market Compass regime, FPI breadth, and top breaking news."),
-            ("🗑️ Clear Chat", "__CLEAR__"),
+            ("📰 Today's Risk News Log", "Show negative and high-impact headlines from today's verified news archive."),
+            ("🩺 Auto-Immune Integrity", "Run Auto-Immune 5-check mathematical integrity audit across Cash and Options."),
         ]
         q_cols = st.columns(3, gap="small")
         pending_q = ""
         for idx_q, (btn_lbl, q_txt) in enumerate(q_prompts):
             with q_cols[idx_q % 3]:
                 if st.button(btn_lbl, key=f"btn_jarvis_q_{idx_q}", use_container_width=True):
-                    if q_txt == "__CLEAR__":
-                        st.session_state["jarvis_msgs"] = []
-                        st.rerun()
-                    else:
-                        pending_q = q_txt
+                    pending_q = q_txt
+
+        if st.session_state["jarvis_msgs"]:
+            qc_1, qc_2 = st.columns([3.2, 1.0], gap="small")
+            with qc_2:
+                if st.button("🗑️ Clear Conversation", key="btn_jarvis_clear", use_container_width=True):
+                    st.session_state["jarvis_msgs"] = []
+                    st.rerun()
 
         for msg in st.session_state["jarvis_msgs"]:
             role = msg.get("role", "assistant")
@@ -2627,12 +2665,14 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 if role == "assistant" and msg.get("engine"):
                     tools_str = ", ".join(msg.get("tools_used") or []) or "none"
                     st.caption(f"Engine: {msg['engine']} · Verified Tools: {tools_str}")
+                    if msg.get("llm_error"):
+                        st.warning(f"LLM key fallback notice ({msg['llm_error']}) — answered using verified local Quant Tools.")
 
-        typed_q = st.chat_input("Quant CIO se poochein (e.g. 'COFORGE SL & SMC batao', 'STCG tax shield kya hai', 'NIFTY hedge odds')", key="jarvis_chat_in")
+        typed_q = st.chat_input("Quant CIO se poochein (e.g. 'LAURUSLABS shock & SL', 'active option MTM', 'Budget & March tax audit')", key="jarvis_chat_in")
         final_q = (typed_q or pending_q or "").strip()
         if final_q:
             st.session_state["jarvis_msgs"].append({"role": "user", "content": final_q})
-            with st.spinner("Quant CIO running live quant tools..."):
+            with st.spinner("Quant CIO executing live desk tools..."):
                 j_res = ask_jarvis(
                     final_q,
                     history=st.session_state["jarvis_msgs"][:-1],
@@ -2643,7 +2683,8 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 "role": "assistant",
                 "content": j_res["answer"],
                 "tools_used": j_res.get("tools_used", []),
-                "engine": j_res.get("engine", "Local Quant"),
+                "engine": j_res.get("engine", "Quant CIO"),
+                "llm_error": j_res.get("llm_error", ""),
             })
             st.rerun()
 
@@ -2651,7 +2692,8 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
 def render_news_events_sidebar(open_syms: tuple[str, ...]) -> None:
     """Left sidebar rail showing Major Macro Events, Corp Results & Stock Catalyst News."""
     macro_info = assess_option_event_risk(cal_dte=45)
-    ev_win = macro_info.get("upcoming_events") or []
+    ev_win = macro_info.get("events_in_window") or macro_info.get("upcoming_events") or []
+    today_ev_d = ist_now().date()
     hols = macro_info.get("holidays_in_window") or []
     custom_sb = tuple(st.session_state.get("aq_custom_watch") or ())
     watch_all_sb = tuple(dict.fromkeys(list(open_syms) + list(custom_sb)))
@@ -2670,11 +2712,17 @@ def render_news_events_sidebar(open_syms: tuple[str, ...]) -> None:
         macro_rows = []
         for ev in ev_win[:4]:
             m_cls = "pill-r" if ev.get("impact") == "HIGH_BLOCK" else "pill-a"
+            d_away = ev.get("days_away")
+            if d_away is None and ev.get("date"):
+                try:
+                    d_away = (date.fromisoformat(str(ev["date"])[:10]) - today_ev_d).days
+                except Exception:
+                    d_away = "--"
             macro_rows.append(
                 f'<div class="aq-watch-row" style="padding:7px 2px;">'
                 f'<div><strong style="font-size:11.5px;">{esc(ev["name"][:28])}</strong>'
                 f'<div style="font-size:10.5px;color:var(--aq-muted);">{esc(ev["date"])}</div></div>'
-                f'<span class="pill {m_cls}">{ev["days_away"]}d</span></div>'
+                f'<span class="pill {m_cls}">{d_away}d</span></div>'
             )
         if hols:
             h0 = hols[0]
