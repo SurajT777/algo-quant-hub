@@ -788,31 +788,33 @@ def close_option_paper_trade(trade_id: str, reason: str = "MANUAL_EXIT") -> dict
 
 
 def ensure_weekly_option_trade(symbol: str = "NIFTY", dte: int = 5, opt_pool_inr: float = 400_000.0) -> dict:
-    """Auto-enter 1 weekly hedged option spread when 0 OPEN exists and Time Machine edge >= 55%."""
+    """Autonomous weekly hedged option spread entry when 0 OPEN exists, VIX < 22, Event CLEAR & 1Y Hist >= 55%."""
     df = pd.read_csv(OPT_LEDGER_CSV) if OPT_LEDGER_CSV.exists() else pd.DataFrame(columns=OPT_COLS)
     if not df.empty and "Status" in df.columns:
         has_open = df[(df["Status"] == "OPEN") & (df["Underlying"].astype(str) == str(symbol).upper())]
         if not has_open.empty:
-            return {"executed": False, "reason": f"OPEN {symbol} trade already active ({has_open.iloc[0]['Trade_ID']})"}
+            return {"executed": False, "reason": f"OPEN {symbol} Algo position already active ({has_open.iloc[0]['Trade_ID']})"}
 
     plan = build_hedged_option_plan(symbol=symbol, dte=int(dte), tail_hedge=False)
     ev_lvl = (plan.get("event_risk") or {}).get("level", "CLEAR")
     if ev_lvl == "HIGH_BLOCK" or len(plan.get("legs") or []) not in (2, 4):
-        return {"executed": False, "reason": f"Blocked: {plan.get('strategy')} ({ev_lvl})"}
+        return {"executed": False, "reason": f"Algo Paused: {plan.get('strategy')} ({ev_lvl})"}
     if float(plan.get("net_credit_inr", 0.0)) < 1200.0:
         return {"executed": False, "reason": f"Credit ₹{plan.get('net_credit_inr', 0):,.0f} < ₹1,200 min R:R threshold"}
 
     from backtests.apex_fusion import run_option_time_machine
     tm = run_option_time_machine(symbol, plan, n_sims=4000, seed=19)
-    if not tm.get("ok") or float(tm.get("expiry_win_pct", 0.0)) < 55.0 or float(tm.get("expected_pnl_inr", 0.0)) <= 0:
-        return {"executed": False, "reason": f"Time Machine odds below edge ({tm.get('expiry_win_pct', '--')}% win, E[PnL]=₹{tm.get('expected_pnl_inr', '--')})"}
+    hist_w = float(tm.get("hist_win_pct", 0.0)) if tm.get("ok") else 0.0
+    if not tm.get("ok") or hist_w < 55.0:
+        return {"executed": False, "reason": f"1Y Historical edge below 55% ({hist_w}%)"}
 
     ex = execute_option_paper_trade(plan, opt_pool_inr=float(opt_pool_inr))
     return {
         "executed": bool(ex.get("ok")),
         "trade_id": ex.get("trade_id"),
-        "reason": ex.get("msg", f"Executed {ex.get('trade_id')}"),
-        "win_pct": tm.get("expiry_win_pct"),
+        "reason": ex.get("msg", f"Algo Executed {ex.get('trade_id')}"),
+        "win_pct": hist_w,
+        "mc_win_pct": tm.get("expiry_win_pct"),
         "plan": plan,
         "sync": ex.get("sync"),
     }

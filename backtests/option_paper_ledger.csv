@@ -1,1 +1,2 @@
-Trade_ID,Entry_Date,Expiry_Date,Underlying,Lot_Size,Regime,Strategy,Legs_Summary,Net_Credit_INR,Max_Loss_Cap_INR,Margin_Used_INR,Entry_Costs_INR,Status,Realized_PnL_INR,Notes
+Trade_ID,Entry_Date,Expiry_Date,Underlying,Lot_Size,Regime,Strategy,Legs_Summary,Net_Credit_INR,Max_Loss_Cap_INR,Margin_Used_INR,Entry_Costs_INR,Status,Realized_PnL_INR,Notes
+OPT-20270102-153243,2027-01-02,2027-01-12,NIFTY,65,SIDEWAYS CONSOLIDATION,Iron Condor (100% Hedged),24800:PE:SELL:43.20|24600:PE:BUY:22.65|25750:CE:SELL:47.00|25950:CE:BUY:20.65,3048.5,9951.5,27300.0,233.94,OPEN,0.0,SL_1.6x_INR=4877.60 | TradDTE=7 | ChainExp=2027-01-12

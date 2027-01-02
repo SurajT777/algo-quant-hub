@@ -303,6 +303,8 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   .block-container, [data-testid="stMainBlockContainer"] {{
     max-width: 100% !important;
     width: 100% !important;
+    overflow-x: hidden !important;
+    box-sizing: border-box !important;
     padding: 2.35rem 1.25rem 1.45rem !important;
     margin: 0 auto !important;
   }}
@@ -428,20 +430,28 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
     color: {t['text']} !important;
     font-weight: 600 !important;
   }}
-  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child {{
-    align-items: center !important;
-    gap: 0.45rem !important;
-  }}
-  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(2) [data-testid="stElementContainer"],
-  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(2) [data-testid="stButtonGroup"],
-  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(2) [data-testid="stButtonGroup"] > div {{
+  [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) {{
     display: flex !important;
-    justify-content: flex-end !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 12px !important;
     width: 100% !important;
   }}
-  [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:first-child [data-testid="stColumn"]:nth-child(3) > div {{
-    display: flex !important;
-    justify-content: flex-end !important;
+  [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) > [data-testid="stColumn"]:nth-child(1) {{
+    flex: 1 1 240px !important;
+    width: auto !important;
+    min-width: 240px !important;
+  }}
+  [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) > [data-testid="stColumn"]:nth-child(2),
+  [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) > [data-testid="stColumn"]:nth-child(3),
+  [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) > [data-testid="stColumn"]:nth-child(4) {{
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: fit-content !important;
+  }}
+  [data-testid="stHorizontalBlock"]:has(#aq-brand-hdr) [data-testid="stButton"] > button {{
+    min-width: 106px !important;
+    white-space: nowrap !important;
   }}
   .aq-news-tape {{
     display: flex; align-items: center; gap: 12px; overflow: hidden;
@@ -561,10 +571,11 @@ def inject_theme_css(theme_name: str) -> dict[str, str]:
   .aq-card {{
     background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 18px;
     padding: 16px 18px; color: {t['text']}; box-shadow: {t['shadow']}; backdrop-filter: blur(22px);
+    box-sizing: border-box; max-width: 100%; overflow: hidden;
   }}
   .aq-card-hd {{
     font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13.5px; font-weight: 700; color: {t['text']};
-    margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
   }}
   .aq-charts-row {{
     display: grid; grid-template-columns: 1.42fr 1fr; gap: 14px; margin-bottom: 14px; align-items: stretch;
@@ -1079,22 +1090,24 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
         tm_win_txt = f"{tm['expiry_win_pct']}% Win (10k Replay) · 1Y Hist {tm['hist_win_pct']}%" if tm.get("ok") else "Standby"
         tm_cls = tm.get("verdict_cls", "pill-n") if tm.get("ok") else "pill-n"
         auto_guard_note = (
-            f"Auto-Guardian standby hai kyunki live VIX ({op['vix']:.1f}) par 10k MC odds ({tm.get('expiry_win_pct', 0)}%) 55% edge se kam hain — neeche manual button se aap 1-click Paper/Angel trade test &amp; execute kar sakte hain."
-            if (tm.get("ok") and (tm["expiry_win_pct"] < 55.0 or tm["expected_pnl_inr"] <= 0))
-            else "Setup mathematically healthy hai — neeche 1-click execute kar sakte hain."
+            f"Autonomous Weekly Algo Engine ACTIVE (Mon–Fri 30m Guardian cycle · 1Y Historical Win {tm.get('hist_win_pct', '--')}% · 0% Naked · Auto SL 1.6×)."
+            if tm.get("ok")
+            else "Autonomous Weekly Algo Engine ACTIVE (0% Naked · Auto SL 1.6× monitored every 30m)."
         )
         max_prof_tot = (op.get("max_profit_inr", op["net_credit_inr"]) if is_tail else op["net_credit_inr"]) * int(opt_lots)
         max_loss_tot = op["max_loss_inr"] * int(opt_lots)
         margin_tot = op["est_margin_inr"] * int(opt_lots)
+        algo_badge_cls = "pill-g" if open_opt_cnt > 0 else tm_cls
+        algo_badge_txt = f"ALGO ACTIVE ({open_opt_cnt} OPEN) · {tm_win_txt}" if open_opt_cnt > 0 else tm_win_txt
 
         render_html(
             f'<div class="aq-card" style="margin-bottom:10px;border-left:4px solid var(--aq-accent);">'
-            f'<div class="aq-card-hd"><span>🧭 Plain-English Trade Plan — Yeh Kya Ban Raha Hai?</span><span class="pill {tm_cls}">{esc(tm_win_txt)}</span></div>'
+            f'<div class="aq-card-hd"><span>🤖 Autonomous Hedged Options Algo — Active Strategy Architecture</span><span class="pill {algo_badge_cls}">{esc(algo_badge_txt)}</span></div>'
             f'<div style="font-size:12.5px;line-height:1.72;color:var(--aq-text);">'
-            f'<strong>1. Sell (Income):</strong> {esc(sells_txt)} &nbsp;|&nbsp; <strong>2. Buy Protection Wing (0% Naked):</strong> {esc(buys_txt)}<br>'
-            f'<strong>3. Paisa Hisaab ({int(opt_lots)} Lot):</strong> Max Profit <span class="pos">+{inr(max_prof_tot)}</span> vs Capped Max Risk <span class="neg">-{inr(max_loss_tot)}</span> (Risk:Reward <strong>1 : {rr_v}</strong>) · Margin ~{inr(margin_tot)}<br>'
-            f'<strong>4. Safe Range ({esc(exp_date_lbl)}):</strong> {esc(be_txt)}<br>'
-            f'<span style="font-size:11.8px;color:var(--aq-muted);">Note: {auto_guard_note}</span>'
+            f'<strong>1. Short Income Legs:</strong> {esc(sells_txt)} &nbsp;|&nbsp; <strong>2. Protection Hedges (0% Naked):</strong> {esc(buys_txt)}<br>'
+            f'<strong>3. Risk-Reward ({int(opt_lots)} Lot):</strong> Max Profit <span class="pos">+{inr(max_prof_tot)}</span> vs Capped Max Risk <span class="neg">-{inr(max_loss_tot)}</span> (Ratio <strong>1 : {rr_v}</strong>) · Margin ~{inr(margin_tot)}<br>'
+            f'<strong>4. Profit Zone ({esc(exp_date_lbl)}):</strong> {esc(be_txt)}<br>'
+            f'<span style="font-size:11.8px;color:var(--aq-muted);">{auto_guard_note}</span>'
             f'</div></div>'
         )
 
@@ -1105,27 +1118,28 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
             ]
             render_html(
                 f'<div class="aq-tbl-wrap" style="margin-bottom:10px;"><table class="aq-tbl"><thead><tr>'
-                f'<th>Option Leg</th><th>Strike</th><th>Side</th><th class="num">Qty ({int(opt_lots)}L)</th>'
+                f'<th>Algo Option Leg</th><th>Strike</th><th>Side</th><th class="num">Qty ({int(opt_lots)}L)</th>'
                 f'<th class="num">LTP Prem ₹</th><th class="num">Value ₹</th><th class="aq-wrap">Hedge Role</th>'
                 f'</tr></thead><tbody>{"".join(l_rows)}</tbody></table></div>'
             )
 
             if not is_client:
-                ex1, ex2 = st.columns([1.8, 3.2], gap="small")
-                with ex1:
-                    if st.button("🚀 Execute 1-Lot Hedged Paper Trade NOW", disabled=(ev_lvl == "HIGH_BLOCK" and not use_tail), key="btn_log_opt_paper", use_container_width=True):
-                        res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
-                        if res_ex["ok"]:
-                            st.cache_data.clear()
-                            st.success(f"EXECUTED PAPER TRADE: {res_ex['trade_id']} ({res_ex['sync']['status']}) — Ab Tab '2. Open & Closed Positions' mein dekhein!")
-                            st.rerun()
-                        else:
-                            st.warning(res_ex["msg"])
-                with ex2:
-                    sync_msg = "GitHub Sync ON" if is_github_sync_configured() else "Local CSV Write + Cloud Guardian 24/7 SL Monitor"
-                    st.caption(f"Open Active: {open_opt_cnt} · Free Option Pool: {inr(free_opt_margin)} · {sync_msg}")
+                with st.expander("⚙️ Algo Controls & Safety-Locked Angel SmartAPI Live Mirror (Dry-Run Default)", expanded=False):
+                    sync_msg = "GitHub Sync ON" if is_github_sync_configured() else "Local Ledger + 24/7 Cloud Guardian Auto-Sync"
+                    st.caption(f"Open Algo Positions: {open_opt_cnt} · Free Option Pool: {inr(free_opt_margin)} · {sync_msg}")
+                    ex1, ex2 = st.columns([1.8, 2.2], gap="small")
+                    with ex1:
+                        if st.button("⚡ Force Weekly Algo Entry Cycle", disabled=(ev_lvl == "HIGH_BLOCK" and not use_tail), key="btn_log_opt_paper", use_container_width=True):
+                            res_ex = execute_option_paper_trade(op, opt_pool_inr=opt_cap)
+                            if res_ex["ok"]:
+                                st.cache_data.clear()
+                                st.success(f"ALGO EXECUTED: {res_ex['trade_id']} ({res_ex['sync']['status']})")
+                                st.rerun()
+                            else:
+                                st.warning(res_ex["msg"])
+                    with ex2:
+                        st.caption("Cloud Guardian automatically runs this check during NSE sessions whenever 0 open position exists.")
 
-                with st.expander("⚡ Safety-Locked Angel SmartAPI F&O Ticket (BUY Hedges FIRST, Dry-Run Default)", expanded=False):
                     ap_prev = prepare_angel_option_orders(op, lots=int(opt_lots), pin_ok=False, live_confirm=False)
                     tks = ap_prev.get("tickets") or []
                     if tks:
@@ -1137,7 +1151,7 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
                             for tk in tks
                         )
                         render_html(
-                            f'<div class="aq-tbl-wrap" style="margin-bottom:8px;"><div class="aq-card-hd" style="padding:6px 4px;"><span>Order Sequence (BUY Wings Execute First -> Immediate Margin Relief)</span><span class="pill pill-a">{esc(ap_prev["mode"])}</span></div>'
+                            f'<div class="aq-tbl-wrap" style="margin:8px 0;"><div class="aq-card-hd" style="padding:6px 4px;"><span>Angel F&amp;O Broker Tickets (BUY Wings FIRST -> Instant Margin Relief)</span><span class="pill pill-a">{esc(ap_prev["mode"])}</span></div>'
                             f'<table class="aq-tbl"><thead><tr><th>Side</th><th>Contract</th><th class="num">Qty</th><th class="num">Limit ₹</th><th>Exchange</th><th>Role</th></tr></thead><tbody>{tk_trs}</tbody></table></div>'
                         )
                     ao1, ao2, ao3 = st.columns([1.0, 1.4, 1.2], gap="small")
@@ -1249,7 +1263,7 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
                 st.info(f"Auto-Settled {cl['Trade_ID']} ({cl['Underlying']}): {cl['Status']} | Net PnL {cl['Net_INR']:+,.2f}")
         mtm_list = eval_res["open_rows"]
         if not mtm_list:
-            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;margin-bottom:10px;"><strong>0 Active Open Option Positions.</strong> Tab <strong>1. Trade Setup &amp; Execution</strong> mein jakar <strong>🚀 Execute 1-Lot Hedged Paper Trade NOW</strong> dabakar live paper trade log karein.</div>')
+            render_html('<div class="aq-card" style="color:var(--aq-muted);font-size:13px;margin-bottom:10px;"><strong>0 Active Algo Option Positions.</strong> Autonomous Cloud Guardian har Mon–Fri NSE window mein automatically weekly hedged setup execute karta hai (ya Tab 1 ke <strong>⚙️ Algo Controls</strong> expander se sync check karein).</div>')
         else:
             m_rows = [
                 f'<tr><td><strong>{esc(m["Trade_ID"])}</strong></td><td><strong>{esc(m["Underlying"])}</strong></td><td>{esc(m["Strategy"])}</td><td>{esc(m["Expiry"])}</td><td class="num">{m["Spot_Now"]:,.1f}</td><td class="num">{inr(m["Credit_INR"])}</td><td class="num neg">{inr(m["SL_Trigger_INR"])}</td><td class="num"><span class="pill {"pill-g" if m["Live_Net_MTM"]>=0 else "pill-r"}">{m["Live_Net_MTM"]:+,.2f}</span></td><td class="num">{inr(m["Margin_INR"])}</td></tr>'
@@ -2468,27 +2482,19 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     f'<tr><td><strong>{esc(m["Trade_ID"])}</strong></td><td><strong>{esc(m["Underlying"])}</strong></td><td>{esc(m["Strategy"])}</td><td>{esc(m["Expiry"])}</td><td class="num">{m["Spot_Now"]:,.1f}</td><td class="num">{inr(m["Credit_INR"])}</td><td class="num neg">{inr(m["SL_Trigger_INR"])}</td><td class="num"><span class="pill {"pill-g" if m["Live_Net_MTM"]>=0 else "pill-r"}">{m["Live_Net_MTM"]:+,.2f}</span></td><td class="num">{inr(m["Margin_INR"])}</td></tr>'
                     for m in open_p_rows
                 )
-                render_html('<div class="aq-tbl-wrap" style="margin-top:8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>Active Hedged Option Positions (0% Naked)</span><span class="pill pill-g">LIVE MTM</span></div><table class="aq-tbl"><thead><tr><th>Trade ID</th><th>Symbol</th><th>Strategy</th><th>Expiry</th><th class="num">Spot</th><th class="num">Credit ₹</th><th class="num">SL Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th></tr></thead><tbody>' + m_trs_p + '</tbody></table></div>')
+                render_html('<div class="aq-tbl-wrap" style="margin-top:8px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>Active Algo Hedged Option Positions (0% Naked · Autonomous)</span><span class="pill pill-g">AUTO SL 1.6x</span></div><table class="aq-tbl"><thead><tr><th>Trade ID</th><th>Symbol</th><th>Strategy</th><th>Expiry</th><th class="num">Spot</th><th class="num">Credit ₹</th><th class="num">SL Trigger</th><th class="num">Live Net MTM</th><th class="num">Margin</th></tr></thead><tbody>' + m_trs_p + '</tbody></table></div>')
             else:
                 op_now = cached_opt_plan("NIFTY", 5)
                 legs_p_s = " | ".join(f"{l['Side']} {int(l['Strike'])}{l['Kind']}" for l in op_now.get("legs", [])) or "--"
                 render_html(
                     f'<div class="aq-card" style="margin-top:8px;border-left:4px solid var(--aq-accent);">'
-                    f'<div class="aq-card-hd"><span>🛡️ Option Positions — Abhi 0 Active Trades (Weekly Setup Ready)</span><span class="pill pill-n">0% NAKED</span></div>'
+                    f'<div class="aq-card-hd"><span>🤖 Autonomous Options Algo Desk — Standby Until Next Entry Cycle (0 Open)</span><span class="pill pill-g">0% NAKED</span></div>'
                     f'<div style="font-size:12.5px;color:var(--aq-muted);line-height:1.65;">'
-                    f'<strong>{esc(op_now["strategy"])}</strong> (Expiry {esc(op_now.get("chain_expiry", "--"))}) · Legs: <strong style="color:var(--aq-text);">{esc(legs_p_s)}</strong><br>'
-                    f'Est. Credit: <strong class="pos">+{inr(op_now["net_credit_inr"])}</strong> · Hard Max Loss Cap: <strong class="neg">-{inr(op_now["max_loss_inr"])}</strong> · Risk:Reward <strong>1 : {op_now.get("risk_reward_ratio", "--")}</strong>'
+                    f'Queued Algo Setup: <strong style="color:var(--aq-text);">{esc(op_now["strategy"])}</strong> (Expiry {esc(op_now.get("chain_expiry", "--"))}) · Legs: <strong style="color:var(--aq-text);">{esc(legs_p_s)}</strong><br>'
+                    f'Est. Credit: <strong class="pos">+{inr(op_now["net_credit_inr"])}</strong> · Max Risk Cap: <strong class="neg">-{inr(op_now["max_loss_inr"])}</strong> · Risk:Reward <strong>1 : {op_now.get("risk_reward_ratio", "--")}</strong><br>'
+                    f'Cloud Guardian Mon–Fri NSE market hours (09:25–15:25 IST) mein automatically entry aur 30m SL/Expiry tracking run karta hai.'
                     f'</div></div>'
                 )
-                if (not is_client) and op_now.get("legs"):
-                    if st.button("🚀 Log 1-Lot NIFTY Hedged Paper Trade NOW", key="btn_pos_opt_exec", use_container_width=False):
-                        rx = execute_option_paper_trade(op_now, opt_pool_inr=pools["options_hedged_inr"])
-                        if rx.get("ok"):
-                            st.cache_data.clear()
-                            st.success(f"Logged {rx['trade_id']} ({rx['sync']['status']})!")
-                            st.rerun()
-                        else:
-                            st.warning(rx.get("msg"))
 
     # ==================== TAB 3: ORDERS ====================
     elif p_idx == 3:
@@ -2503,7 +2509,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 render_html(f'<div class="aq-tbl-wrap" style="margin-top:8px;"><table class="aq-tbl"><thead><tr><th>Order ID</th><th>Timestamp (IST)</th><th>Side</th><th>Symbol</th><th class="num">Qty</th><th class="num">Avg Price</th><th class="num">Gross ₹</th><th class="num">Charges</th><th class="num">Net ₹</th><th>Status</th><th>Order Reason / Basis</th></tr></thead><tbody>{"".join(otrs)}</tbody></table></div>')
         else:
             if opt_ledger_df.empty:
-                render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">Abhi <code>option_paper_ledger.csv</code> mein koi Option trade execute nahi hui hai. <strong>Portfolio → Options (0% Naked)</strong> ya <strong>Positions → Options (Hedged)</strong> mein 1-click <strong>🚀 Execute 1-Lot Hedged Paper Trade NOW</strong> dabakar shuru karein (ya NSE market hours mein Cloud Guardian auto edge ≥ 55% par trade lega).</div>')
+                render_html('<div class="aq-card" style="margin-top:8px;color:var(--aq-muted);font-size:13px;">Abhi Option Algo cycle ne koi trade execute nahi ki hai — agle NSE trading window mein Cloud Guardian automatically 0% Naked Weekly Spread enter karega.</div>')
             else:
                 render_html('<div class="aq-tbl-wrap" style="margin-top:8px;">' + opt_ledger_df.iloc[::-1].to_html(index=False, classes="aq-tbl") + '</div>')
 
@@ -2742,13 +2748,13 @@ def main() -> None:
         open_sb_syms = ()
     render_news_events_sidebar(open_sb_syms)
 
-    c_brand, c_th, c_auto, c_rf = st.columns([2.15, 4.75, 0.72, 1.05], gap="small", vertical_alignment="center")
+    c_brand, c_th, c_auto, c_rf = st.columns([2.2, 4.8, 0.7, 0.9], gap="small", vertical_alignment="center")
     with c_brand:
         sub_badge = 'Read-Only Client Audit View' if is_client else 'Stocks Cash · Hedged Options'
         if is_neutral:
             sub_badge += ' · Analytical Mode'
         render_html(
-            f'<div style="display:flex;align-items:center;gap:11px;padding:2px 0 8px;">'
+            f'<div id="aq-brand-hdr" style="display:flex;align-items:center;gap:11px;padding:2px 0 8px;">'
             f'<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,{t["green"]},{t["accent"]});display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13.5px;font-family:\'Plus Jakarta Sans\',sans-serif;">AQ</div>'
             f'<div><div style="font-family:\'Plus Jakarta Sans\',sans-serif;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:{t["text"]};">Algo Quant Terminal</div>'
             f'<div style="font-size:11px;color:{t["muted"]};">{sub_badge}</div></div>'
@@ -2759,7 +2765,7 @@ def main() -> None:
     with c_auto:
         auto_live = st.checkbox("Live 60s", value=True)
     with c_rf:
-        if st.button("🔄 Refresh", use_container_width=True):
+        if st.button("🔄 Refresh", use_container_width=False):
             st.cache_data.clear()
 
     if auto_live and _is_nse_live_now() and hasattr(st, "fragment"):
