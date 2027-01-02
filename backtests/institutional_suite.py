@@ -10,7 +10,7 @@ Provides zero-bloat backend helpers for:
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import html
 import json
@@ -21,7 +21,11 @@ import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from zoneinfo import ZoneInfo
+try:
+    from zoneinfo import ZoneInfo
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST_TZ = timezone(timedelta(hours=5, minutes=30))
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -54,7 +58,6 @@ from backtests.swing_momentum_5y_audit import CNC_PROFILE
 STRESS_JSON = ROOT / "backtests" / "stress_benchmarks.json"
 CLIENT_BASKETS_JSON = ROOT / "backtests" / "client_baskets.json"
 DAILY_NEWS_LOG_JSON = ROOT / "backtests" / "daily_news_log.json"
-IST_TZ = ZoneInfo("Asia/Kolkata")
 
 _STOCK_NEWS_ALIAS = {
     "DIVISLAB": ("divi", "divis"),

@@ -22,6 +22,25 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Guard against Streamlit Cloud warm hot-reload ImportError when submodule files get new symbols
+import importlib as _importlib
+for _bt_mod in (
+    "backtests.cloud_state",
+    "backtests.nse_calendar",
+    "backtests.swing_momentum_5y_audit",
+    "backtests.paper_tracker",
+    "backtests.angel_connector",
+    "backtests.option_desk",
+    "backtests.apex_fusion",
+    "backtests.institutional_suite",
+    "backtests.jarvis_brain",
+):
+    if _bt_mod in sys.modules:
+        try:
+            _importlib.reload(sys.modules[_bt_mod])
+        except Exception:
+            sys.modules.pop(_bt_mod, None)
+
 from backtests.angel_connector import (
     fetch_angel_nse_quotes,
     fetch_angel_option_chain_safe,
