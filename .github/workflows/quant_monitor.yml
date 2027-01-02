@@ -50,6 +50,10 @@ jobs:
           FYERS_CLIENT_ID: ${{ secrets.FYERS_CLIENT_ID }}
           FYERS_ACCESS_TOKEN: ${{ secrets.FYERS_ACCESS_TOKEN }}
           FYERS_TOTP_KEY: ${{ secrets.FYERS_TOTP_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ENABLE_LIVE_ORDERS: ${{ secrets.ENABLE_LIVE_ORDERS }}
+          AUTO_LIVE_ANGEL: ${{ secrets.AUTO_LIVE_ANGEL }}
         run: |
           git pull --rebase origin main || true
           if [ "${{ github.event.inputs.auto_rebalance_on_due }}" = "false" ]; then

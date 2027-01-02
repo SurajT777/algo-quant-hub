@@ -23,7 +23,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtests.angel_connector import is_angel_configured, is_telegram_configured, send_telegram_alert
+from backtests.angel_connector import (
+    is_angel_configured,
+    is_telegram_configured,
+    prepare_angel_cnc_orders,
+    prepare_angel_option_orders,
+    send_telegram_alert,
+)
 from backtests.cloud_state import get_runtime_secrets
 from backtests.institutional_suite import (
     compute_daily_shock_metrics,
@@ -83,7 +89,14 @@ def main() -> None:
     cid_raw = (sec.get("TELEGRAM_CHAT_ID") or "").strip()
     cid_hint = "numeric(-100)" if cid_raw.startswith("-100") else ("username(@)" if cid_raw.startswith("@") else ("unset" if not cid_raw else "other"))
     angel_ok = is_angel_configured()
-    print(f"0. Secrets Check: Angel={'ON' if angel_ok else 'OFF'} | Telegram={'ON' if is_telegram_configured() else 'OFF'} ({cid_hint})")
+    auto_live = (
+        "--auto-live-angel" in sys.argv
+        or (
+            (sec.get("ENABLE_LIVE_ORDERS") or "NO").strip().upper() == "YES"
+            and (sec.get("AUTO_LIVE_ANGEL") or "NO").strip().upper() == "YES"
+        )
+    )
+    print(f"0. Secrets Check: Angel={'ON' if angel_ok else 'OFF'} | Telegram={'ON' if is_telegram_configured() else 'OFF'} ({cid_hint}) | AutoLiveBroker={'ARMED' if auto_live else 'PAPER_ONLY'}")
     if os.getenv("GITHUB_ACTIONS") == "true" and not angel_ok:
         print("::warning::ANGEL_API_KEY/secrets missing in GitHub Actions Secrets — falling back to yfinance.")
 
@@ -112,6 +125,13 @@ def main() -> None:
                 f"Strategy: {pl_a.get('strategy')} ({pl_a.get('chain_expiry')})\n"
                 f"Legs: {legs_s}\nCredit: ₹{pl_a.get('net_credit_inr', 0):,.0f} | Max Loss: -₹{pl_a.get('max_loss_inr', 0):,.0f} | Odds: {auto_opt.get('win_pct', '--')}%",
             )
+            if auto_live and angel_ok:
+                opt_disp = prepare_angel_option_orders(pl_a, lots=1, pin_ok=True, live_confirm=True)
+                if opt_disp.get("executed_live"):
+                    o_lines = [f"• {r['side']} {r['symbol']} x{r['qty']} -> {'OK' if r['ok'] else 'FAIL'} ({r.get('orderid') or r.get('msg')})" for r in opt_disp.get("results", [])]
+                    _send_and_log("OPTION_ANGEL_LIVE", "⚡ Auto-Live Angel Option Orders Dispatched (BUY Wings First)\n" + "\n".join(o_lines))
+                else:
+                    _send_and_log("OPTION_ANGEL_BLOCKED", f"⚠️ Auto-Live Angel Option Dispatch blocked: {opt_disp.get('reason', opt_disp.get('mode'))}")
 
     snap = get_mtm_snapshot()
     print(
@@ -236,6 +256,17 @@ def main() -> None:
                     )
                     print("4. Month-End Rebalance EXECUTED:", res_reb["rebalance_date"], "| Sold:", res_reb["sold"], "| Bought:", res_reb["bought"])
                     _send_and_log("REBALANCE_LIVE", msg)
+                    if auto_live and angel_ok and res_reb.get("orders"):
+                        cnc_basket = [
+                            {"Side": o["Side"], "Symbol": o["Symbol"], "Est_Qty": o["Qty"], "Est_Px": o["Price_INR"]}
+                            for o in sorted(res_reb["orders"], key=lambda x: 0 if str(x.get("Side")).upper() == "SELL" else 1)
+                        ]
+                        eq_disp = prepare_angel_cnc_orders(cnc_basket, mode="MARKET_325", pin_ok=True, live_confirm=True)
+                        if eq_disp.get("executed_live"):
+                            c_lines = [f"• {r['side']} {r['symbol']} x{r['qty']} -> {'OK' if r['ok'] else 'FAIL'} ({r.get('orderid') or r.get('msg')})" for r in eq_disp.get("results", [])]
+                            _send_and_log("REBALANCE_ANGEL_LIVE", "⚡ Auto-Live Angel CNC Rebalance Orders Sent (SELL First)\n" + "\n".join(c_lines))
+                        else:
+                            _send_and_log("REBALANCE_ANGEL_BLOCKED", f"⚠️ Auto-Live Angel CNC blocked: {eq_disp.get('reason', eq_disp.get('mode'))}")
                     clients = load_client_baskets()
                     if clients:
                         snap_new = res_reb["snapshot"]
@@ -252,6 +283,25 @@ def main() -> None:
                 print("4. Month-End Rebalance already executed today.")
         else:
             print(f"4. Month-End Rebalance waiting for {reb_dt} >= 15:25 IST (Live Market Close Window).")
+
+    # 5. Automated Daily Closing Quant CIO Brief (15:35+ IST, once per trading day, zero manual clicks)
+    if is_nse_trading_day(ist_today()) and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 35)):
+        meta_cio = _load_meta()
+        if str(meta_cio.get("cio_brief_date", "")) != today_str:
+            try:
+                from backtests.jarvis_brain import ask_jarvis
+                cio_res = ask_jarvis(
+                    "Give concise closing summary: Combined Desk Brief, Mid-Month Shocks, Active Option MTM & 45D Events."
+                )
+                ans_clean = str(cio_res.get("answer") or "").replace("**", "").replace("### ", "").strip()
+                if ans_clean:
+                    head = f"🧠 Daily Closing Quant CIO Brief ({today_str} · {cio_res.get('engine', 'Quant CIO')})\n"
+                    if _send_and_log("POST_CLOSE_CIO_BRIEF", (head + ans_clean)[:3900]):
+                        meta_cio["cio_brief_date"] = today_str
+                        _save_meta(meta_cio)
+                        print(f"5. Closing Quant CIO Brief sent ({cio_res.get('engine')}).")
+            except Exception as exc:
+                print(f"5. Closing Quant CIO Brief skipped: {type(exc).__name__}")
 
 
 if __name__ == "__main__":

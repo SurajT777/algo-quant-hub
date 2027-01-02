@@ -51,7 +51,7 @@ from backtests.option_desk import OPT_LEDGER_CSV, build_hedged_option_plan, eval
 from backtests.paper_tracker import HISTORY_CSV, LEDGER_CSV, META_JSON, NAV_CSV, SIGNAL_CSV, get_mtm_snapshot
 
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-GEMINI_GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+GEMINI_GENERATE_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 GEMINI_MODELS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 FUNDS_JSON = ROOT / "backtests" / "funds_allocation.json"
@@ -406,49 +406,51 @@ def _extract_gemini_text(data: dict) -> str:
 
 
 def _call_gemini_generate_content(prompt: str, history: list[dict], api_key: str) -> tuple[str, list[str], str] | None:
-    """Standard Gemini generateContent fallback (gemini-2.5-flash) with function calling for standard keys."""
+    """Standard Gemini generateContent fallback (gemini-3.8-flash / 3.6-flash / 3.5-flash-lite) with tool calling."""
     fc_decls = [{"name": t["name"], "description": t["description"], "parameters": t["parameters"]} for t in GEMINI_TOOL_DECLS]
-    contents: list[dict] = []
-    for m in history[-4:]:
-        if m.get("role") in ("user", "assistant") and m.get("content"):
-            contents.append({"role": "user" if m["role"] == "user" else "model", "parts": [{"text": str(m["content"])[:700]}]})
-    contents.append({"role": "user", "parts": [{"text": prompt}]})
+    for gm_id in GEMINI_GENERATE_MODELS:
+        contents: list[dict] = []
+        for m in history[-4:]:
+            if m.get("role") in ("user", "assistant") and m.get("content"):
+                contents.append({"role": "user" if m["role"] == "user" else "model", "parts": [{"text": str(m["content"])[:700]}]})
+        contents.append({"role": "user", "parts": [{"text": prompt}]})
 
-    tools_called: list[str] = []
-    try:
-        for _ in range(4):
-            body = {
-                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-                "contents": contents,
-                "tools": [{"functionDeclarations": fc_decls}],
-            }
-            req = urllib.request.Request(
-                f"{GEMINI_GENERATE_URL}?key={api_key}",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=28) as resp:
-                data = json.loads(resp.read().decode("utf-8", "ignore"))
-            cand = ((data.get("candidates") or [{}])[0]).get("content") or {}
-            parts = cand.get("parts") or []
-            fcs = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
-            if not fcs:
-                txt = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")).strip()
-                if txt:
-                    return txt, tools_called, "Gemini (gemini-2.5-flash)"
-                return None
-            contents.append({"role": "model", "parts": parts})
-            resp_parts = []
-            for fc in fcs:
-                fn_name = str(fc.get("name") or "")
-                fn_args = fc.get("args") or {}
-                tools_called.append(f"{fn_name}({json.dumps(fn_args)})" if fn_args else fn_name)
-                res_obj = _run_tool(fn_name, fn_args)
-                resp_parts.append({"functionResponse": {"name": fn_name, "response": {"output": json.dumps(res_obj, default=str)[:14000]}}})
-            contents.append({"role": "user", "parts": resp_parts})
-    except Exception:
-        return None
+        tools_called: list[str] = []
+        gen_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gm_id}:generateContent?key={api_key}"
+        try:
+            for _ in range(4):
+                body = {
+                    "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": contents,
+                    "tools": [{"functionDeclarations": fc_decls}],
+                }
+                req = urllib.request.Request(
+                    gen_url,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=28) as resp:
+                    data = json.loads(resp.read().decode("utf-8", "ignore"))
+                cand = ((data.get("candidates") or [{}])[0]).get("content") or {}
+                parts = cand.get("parts") or []
+                fcs = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
+                if not fcs:
+                    txt = "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")).strip()
+                    if txt:
+                        return txt, tools_called, f"Gemini ({gm_id})"
+                    break
+                contents.append({"role": "model", "parts": parts})
+                resp_parts = []
+                for fc in fcs:
+                    fn_name = str(fc.get("name") or "")
+                    fn_args = fc.get("args") or {}
+                    tools_called.append(f"{fn_name}({json.dumps(fn_args)})" if fn_args else fn_name)
+                    res_obj = _run_tool(fn_name, fn_args)
+                    resp_parts.append({"functionResponse": {"name": fn_name, "response": {"output": json.dumps(res_obj, default=str)[:14000]}}})
+                contents.append({"role": "user", "parts": resp_parts})
+        except Exception:
+            continue
     return None
 
 

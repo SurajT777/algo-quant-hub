@@ -749,6 +749,7 @@ def rebalance_portfolio(sync_github: bool = False, force: bool = False, require_
         "bought": [r["Symbol"] for r in new_entrants],
         "kept": sorted(kept_syms),
         "leading_sectors": info["leading_sectors"],
+        "orders": new_orders,
         "snapshot": snap,
         "sync": sync_res,
     }
