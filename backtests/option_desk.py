@@ -471,15 +471,27 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
     else:
         max_loss_inr, max_profit_inr, sl_trigger_inr, breakevens = 0.0, 0.0, 0.0, []
 
+    opt_brok, opt_stt_pct, opt_exch_pct, opt_stamp_pct = 20.0, 0.15, 0.03503, 0.003
+    tax_cfg_p = ROOT / "backtests" / "tax_charges_config.json"
+    if tax_cfg_p.exists():
+        try:
+            traw = json.loads(tax_cfg_p.read_text(encoding="utf-8"))
+            opt_brok = float(traw.get("opt_brok_per_leg", opt_brok))
+            opt_stt_pct = float(traw.get("opt_stt_sell_pct", opt_stt_pct))
+            opt_exch_pct = float(traw.get("opt_exch_txn_pct", opt_exch_pct))
+            opt_stamp_pct = float(traw.get("opt_stamp_buy_pct", opt_stamp_pct))
+        except Exception:
+            pass
+
     brk_tot, stt_tot, exch_tot, sebi_tot, stamp_tot, gst_tot, slip_tot = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for lg in legs:
         pv = lg["Prem"] * lot_size
         sd = lg["Side"].lower()
-        b = 20.0
-        st_v = pv * 0.001 if sd == "sell" else 0.0
-        ex_v = pv * 0.0003503
+        b = opt_brok
+        st_v = pv * (opt_stt_pct / 100.0) if sd == "sell" else 0.0
+        ex_v = pv * (opt_exch_pct / 100.0)
         sb_v = pv * 0.000001
-        smp_v = pv * 0.00003 if sd == "buy" else 0.0
+        smp_v = pv * (opt_stamp_pct / 100.0) if sd == "buy" else 0.0
         g_v = 0.18 * (b + ex_v + sb_v)
         sl_v = max(0.5 * lot_size, pv * 0.0075)
         brk_tot += b
@@ -493,10 +505,14 @@ def build_hedged_option_plan(symbol: str = "NIFTY", dte: int = 5, tail_hedge: bo
     entry_costs_inr = round(brk_tot + stt_tot + exch_tot + sebi_tot + stamp_tot + gst_tot + slip_tot, 2)
     cost_breakdown = {
         "brokerage": round(brk_tot, 2),
+        "brok_per_leg": opt_brok,
         "stt": round(stt_tot, 2),
+        "stt_pct": opt_stt_pct,
         "exchange_txn": round(exch_tot, 2),
+        "exch_txn_pct": opt_exch_pct,
         "sebi": round(sebi_tot, 2),
         "stamp": round(stamp_tot, 2),
+        "stamp_pct": opt_stamp_pct,
         "gst": round(gst_tot, 2),
         "slippage": round(slip_tot, 2),
         "total": entry_costs_inr,

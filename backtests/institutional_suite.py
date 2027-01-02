@@ -1676,13 +1676,67 @@ def compute_calls_and_average_sim(
     } if False else {"calls": calls, "avg_sim": avg_sim}
 
 
+TAX_CHARGES_JSON = ROOT / "backtests" / "tax_charges_config.json"
+DEFAULT_TAX_CHARGES = {
+    "fy_regime": "FY 2026-27 (Finance Act 2026)",
+    "stcg_pct": 20.0,
+    "ltcg_pct": 12.5,
+    "ltcg_exempt_inr": 125000.0,
+    "ltcg_days": 365,
+    "opt_stt_sell_pct": 0.15,
+    "opt_exch_txn_pct": 0.03503,
+    "opt_stamp_buy_pct": 0.003,
+    "opt_brok_per_leg": 20.0,
+    "cnc_stt_pct": 0.10,
+    "cnc_stamp_buy_pct": 0.015,
+    "cdsl_dp_inr": 15.93,
+    "budget_watch": "Union Budget 2027-28 (Feb 1, 2027) — editable post-Budget override",
+}
+
+
+def load_tax_charges_config() -> dict:
+    """Load editable current/post-Budget India tax & STT charges config safely."""
+    out = dict(DEFAULT_TAX_CHARGES)
+    if TAX_CHARGES_JSON.exists():
+        try:
+            raw = json.loads(TAX_CHARGES_JSON.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if k in out and v is not None:
+                        out[k] = type(out[k])(v) if not isinstance(out[k], str) else str(v)
+        except Exception:
+            pass
+    return out
+
+
+def save_tax_charges_config(cfg: dict) -> dict:
+    """Persist updated post-Budget tax & STT rates locally + sync to GitHub if enabled."""
+    merged = load_tax_charges_config()
+    for k, dv in DEFAULT_TAX_CHARGES.items():
+        if k in cfg and cfg[k] is not None:
+            merged[k] = type(dv)(cfg[k]) if not isinstance(dv, str) else str(cfg[k])
+    return save_repo_file(
+        "backtests/tax_charges_config.json",
+        json.dumps(merged, indent=2),
+        f"Update India Tax & STT config ({merged['fy_regime']})",
+    )
+
+
 def analyze_portfolio_tax_lots(
     open_df: pd.DataFrame,
     hist_df: pd.DataFrame,
     price_map: dict[str, float],
     as_of_str: str | None = None,
 ) -> dict:
-    """India FY STCG (20%) vs LTCG (12.5% above ₹1.25L exempt) Tax-Lot Harvester before March 31."""
+    """Budget-configurable India FY STCG vs LTCG Tax-Lot Harvester before March 31."""
+    cfg = load_tax_charges_config()
+    stcg_r = float(cfg["stcg_pct"]) / 100.0
+    ltcg_r = float(cfg["ltcg_pct"]) / 100.0
+    ltcg_ex = float(cfg["ltcg_exempt_inr"])
+    ltcg_d = max(1, int(cfg["ltcg_days"]))
+    dp_chg = float(cfg["cdsl_dp_inr"])
+    cnc_stt_r = float(cfg["cnc_stt_pct"]) / 100.0
+
     as_of_d = ist_today()
     if as_of_str:
         try:
@@ -1704,12 +1758,12 @@ def analyze_portfolio_tax_lots(
                 continue
             if fy_start <= ex_d <= fy_end:
                 pnl = float(tr.get("Realized_PnL_INR") or 0.0)
-                if (ex_d - en_d).days >= 365:
+                if (ex_d - en_d).days >= ltcg_d:
                     real_ltcg += pnl
                 else:
                     real_stcg += pnl
 
-    ltcg_exempt_rem = max(0.0, 125000.0 - max(0.0, real_ltcg))
+    ltcg_exempt_rem = max(0.0, ltcg_ex - max(0.0, real_ltcg))
     lots: list[dict] = []
     tot_unr_stcg, tot_unr_ltcg, harvest_loss_avail = 0.0, 0.0, 0.0
 
@@ -1727,10 +1781,11 @@ def analyze_portfolio_tax_lots(
             except Exception:
                 en_d = as_of_d
             held_days = max(0, (as_of_d - en_d).days)
-            is_ltcg = held_days >= 365
-            days_to_ltcg = max(0, 365 - held_days)
+            is_ltcg = held_days >= ltcg_d
+            days_to_ltcg = max(0, ltcg_d - held_days)
             gross_val = qty * ltp
-            est_exit_c = CNC_PROFILE.compute_leg_cost(gross_val, "sell")["total"] + CDSL_DP_CHARGE_INR if qty > 0 else 0.0
+            est_exit_base = CNC_PROFILE.compute_leg_cost(gross_val, "sell")["total"]
+            est_exit_c = (est_exit_base + gross_val * (cnc_stt_r - 0.001) + dp_chg) if qty > 0 else 0.0
             cost_basis = qty * entry_px + float(r.get("Entry_Charges_INR") or 0.0)
             net_pnl = round(gross_val - est_exit_c - cost_basis, 2)
 
@@ -1739,33 +1794,33 @@ def analyze_portfolio_tax_lots(
                 if net_pnl > 0 and ltcg_exempt_rem > 0:
                     action, sev = "LTCG 0% EXEMPT STEP-UP", "pill-g"
                     tax_est = 0.0
-                elif net_pnl < -1500.0 and real_ltcg > 125000.0:
-                    action, sev = "LTCG LOSS HARVEST (12.5%)", "pill-a"
-                    tax_est = round(net_pnl * 0.125, 2)
+                elif net_pnl < -1500.0 and real_ltcg > ltcg_ex:
+                    action, sev = f"LTCG LOSS HARVEST ({cfg['ltcg_pct']}%)", "pill-a"
+                    tax_est = round(net_pnl * ltcg_r, 2)
                 else:
                     action, sev = "LONG-TERM HOLD", "pill-n"
-                    tax_est = round(max(0.0, net_pnl) * 0.125, 2)
+                    tax_est = round(max(0.0, net_pnl) * ltcg_r, 2)
             else:
                 tot_unr_stcg += net_pnl
                 if days_to_ltcg <= 45 and net_pnl >= 3000.0:
-                    save_inr = round(net_pnl * (0.20 - (0.0 if ltcg_exempt_rem >= net_pnl else 0.125)), 2)
+                    save_inr = round(net_pnl * max(0.0, stcg_r - (0.0 if ltcg_exempt_rem >= net_pnl else ltcg_r)), 2)
                     action, sev = f"HOLD {days_to_ltcg}D -> SAVE ₹{save_inr:,.0f} TAX", "pill-g"
-                    tax_est = round(net_pnl * 0.20, 2)
+                    tax_est = round(net_pnl * stcg_r, 2)
                 elif net_pnl <= -1500.0 and (real_stcg > 0 or days_to_fy_end <= 95):
-                    shield = round(abs(net_pnl) * 0.20, 2)
+                    shield = round(abs(net_pnl) * stcg_r, 2)
                     harvest_loss_avail += abs(net_pnl)
-                    action, sev = f"TAX-LOSS HARVEST (20% = ₹{shield:,.0f})", "pill-a"
+                    action, sev = f"TAX-LOSS HARVEST ({cfg['stcg_pct']:g}% = ₹{shield:,.0f})", "pill-a"
                     tax_est = -shield
                 else:
-                    action, sev = "STCG LOT (20% IF SOLD)", "pill-n"
-                    tax_est = round(max(0.0, net_pnl) * 0.20, 2)
+                    action, sev = f"STCG LOT ({cfg['stcg_pct']:g}% IF SOLD)", "pill-n"
+                    tax_est = round(max(0.0, net_pnl) * stcg_r, 2)
 
             lots.append({
                 "Symbol": sym,
                 "Entry_Date": en_s,
                 "Qty": qty,
                 "Held_Days": held_days,
-                "Class": "LTCG (12.5%)" if is_ltcg else "STCG (20%)",
+                "Class": f"LTCG ({cfg['ltcg_pct']:g}%)" if is_ltcg else f"STCG ({cfg['stcg_pct']:g}%)",
                 "Days_To_LTCG": days_to_ltcg,
                 "Unrealized_Net_INR": net_pnl,
                 "Est_Tax_Impact_INR": tax_est,
@@ -1773,9 +1828,9 @@ def analyze_portfolio_tax_lots(
                 "Severity": sev,
             })
 
-    est_real_stcg_tax = round(max(0.0, real_stcg) * 0.20, 2)
-    est_real_ltcg_tax = round(max(0.0, real_ltcg - 125000.0) * 0.125, 2)
-    potential_shield = round(min(max(0.0, real_stcg), harvest_loss_avail) * 0.20, 2)
+    est_real_stcg_tax = round(max(0.0, real_stcg) * stcg_r, 2)
+    est_real_ltcg_tax = round(max(0.0, real_ltcg - ltcg_ex) * ltcg_r, 2)
+    potential_shield = round(min(max(0.0, real_stcg), harvest_loss_avail) * stcg_r, 2)
 
     return {
         "fy_label": fy_lbl,
@@ -1788,6 +1843,7 @@ def analyze_portfolio_tax_lots(
         "harvest_loss_pool_inr": round(harvest_loss_avail, 2),
         "potential_stcg_shield_inr": potential_shield,
         "est_fy_tax_inr": round(est_real_stcg_tax + est_real_ltcg_tax, 2),
+        "tax_config": cfg,
         "lots": lots,
     }
 

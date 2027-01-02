@@ -1,13 +1,15 @@
-"""Quant CIO Copilot — 10-Tool Live Institutional Finance Brain.
+"""Quant CIO Copilot — 14-Tool Live Institutional Finance Brain.
 
 Architecture (Anti-Hallucination & Zero-Guessing):
-1. Exposes 10 deterministic live quantitative tools reading Cash FPI 150 ledger, Hedged Options
-   Desk + Auto-SL MTM, Mid-Month Shock Watchdog, NSE Event/Holiday Calendar, Tax-Lot Harvester,
-   Client True TWRR, Auto-Immune Audit, SMC V25, Valuation, and Daily IST News Archive.
+1. Exposes 14 deterministic live quantitative tools reading Cash FPI 150 ledger & Top-12 Scanner,
+   Hedged Options Desk + UOA OI Radar + Auto-SL MTM, What-If Capital/Hedge Allocator, 5Y Stress
+   & Ablation Benchmarks, Mid-Month Shock Watchdog, NSE Event/Holiday Calendar (incl. Weekend
+   Special Sessions), Budget-Editable Tax-Lot Harvester, Client True TWRR, Auto-Immune Audit,
+   SMC V25, Valuation, and Daily IST News Archive.
 2. When `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY` is provided (via Secrets, `.env`,
    or session key), runs a stateless multi-step function-calling loop (`gemini-4-hydrogen` /
-   `gemini-3.8-flash` Interactions API with `gemini-2.5-flash` generateContent & Groq/OpenAI fallback)
-   and surfaces real API errors clearly if a key fails.
+   `gemini-3.8-flash` Interactions API with `gemini-3.8-flash` / `3.5-flash-lite` generateContent
+   & Groq/OpenAI fallback) and surfaces real API errors clearly if a key fails.
 3. Without any LLM API key, falls back transparently to a Deterministic Quant Tool Router grounded
    100% in live desk data.
 """
@@ -28,11 +30,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtests.apex_fusion import (
+    analyze_option_chain_pulse,
     compute_market_compass_and_spectrum,
     compute_smc_confirmation,
     compute_stock_valuation_guard,
     run_auto_immune_audit,
     run_option_time_machine,
+    scan_holdings_uoa_radar,
 )
 from backtests.cloud_state import get_runtime_secrets
 from backtests.institutional_suite import (
@@ -43,12 +47,14 @@ from backtests.institutional_suite import (
     evaluate_midmonth_stock_alerts,
     fetch_market_wire_news,
     fetch_stock_news_alerts,
+    get_capital_basket_rules,
     load_client_baskets,
     load_daily_news_log,
+    load_tax_charges_config,
 )
 from backtests.nse_calendar import assess_option_event_risk, assess_stock_corporate_events
 from backtests.option_desk import OPT_LEDGER_CSV, build_hedged_option_plan, evaluate_open_option_positions
-from backtests.paper_tracker import HISTORY_CSV, LEDGER_CSV, META_JSON, NAV_CSV, SIGNAL_CSV, get_mtm_snapshot
+from backtests.paper_tracker import HISTORY_CSV, LEDGER_CSV, META_JSON, NAV_CSV, SIGNAL_CSV, get_mtm_snapshot, preview_rebalance
 
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_GENERATE_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
@@ -290,6 +296,76 @@ def tool_auto_immune_integrity() -> dict:
     return ia
 
 
+def tool_fpi150_scanner_and_rebalance_preview() -> dict:
+    """Live Top-12 FPI 150 momentum rankings + exact upcoming Month-End Keep/Sell/Buy Rebalance Basket."""
+    top12 = []
+    if SIGNAL_CSV.exists():
+        try:
+            sdf = pd.read_csv(SIGNAL_CSV).head(12)
+            for _, r in sdf.iterrows():
+                top12.append({
+                    "Symbol": r.get("Symbol"),
+                    "Industry": r.get("Industry"),
+                    "Signal": r.get("Signal"),
+                    "Close": r.get("Close"),
+                    "Score": r.get("RiskAdj_Score"),
+                })
+        except Exception:
+            pass
+    pv = preview_rebalance()
+    return {"top12_rankings": top12, "rebalance_preview": pv}
+
+
+def tool_whatif_capital_and_hedge_allocator(cash_add_inr: float = 0.0, opt_lots: int = 1) -> dict:
+    """Simulate scaling new cash capital (`₹1L->₹1Cr` rules) + multi-lot hedged NIFTY Option margin/credit."""
+    pools = {"stocks_cash_inr": 200000.0, "options_hedged_inr": 400000.0}
+    if FUNDS_JSON.exists():
+        try:
+            raw_p = json.loads(FUNDS_JSON.read_text(encoding="utf-8"))
+            pools = {k: float(raw_p.get(k, pools[k])) for k in pools}
+        except Exception:
+            pass
+    new_cash_tot = pools["stocks_cash_inr"] + max(0.0, float(cash_add_inr))
+    rules = get_capital_basket_rules(new_cash_tot, 8)
+    op = build_hedged_option_plan("NIFTY", dte=5, tail_hedge=False)
+    lots_n = max(1, int(opt_lots))
+    tcfg = load_tax_charges_config()
+    return {
+        "base_cash_inr": pools["stocks_cash_inr"],
+        "projected_cash_inr": round(new_cash_tot, 2),
+        "stock_sizing_rule": rules,
+        "option_pool_inr": pools["options_hedged_inr"],
+        "opt_lots": lots_n,
+        "option_strategy": op.get("strategy"),
+        "est_credit_inr": round(float(op.get("net_credit_inr") or 0.0) * lots_n, 2),
+        "est_max_loss_inr": round(float(op.get("max_loss_inr") or 0.0) * lots_n, 2),
+        "est_margin_req_inr": round(float(op.get("est_margin_inr") or 0.0) * lots_n, 2),
+        "active_tax_stt": {"fy": tcfg["fy_regime"], "stcg_pct": tcfg["stcg_pct"], "ltcg_pct": tcfg["ltcg_pct"], "opt_stt_sell_pct": tcfg["opt_stt_sell_pct"]},
+    }
+
+
+def tool_option_chain_uoa_and_pulse() -> dict:
+    """Scan held F&O stocks for Unusual Options Activity + NIFTY Option Chain OI Walls/Pulse."""
+    snap = get_mtm_snapshot()
+    syms = [h["Symbol"] for h in snap.get("holdings", [])]
+    uoa = scan_holdings_uoa_radar(syms, None)
+    op = build_hedged_option_plan("NIFTY", dte=5, tail_hedge=False)
+    pulse = {"ok": False, "rows": [], "reason": "Offline proxy"}
+    try:
+        pulse = analyze_option_chain_pulse("NIFTY", float(op.get("spot") or 0.0), int(op.get("lot_size") or 65), oi_chain=None)
+    except Exception:
+        pass
+    return {"holdings_uoa": uoa, "nifty_oi_walls": op.get("oi_walls") or {}, "pulse": pulse}
+
+
+def tool_5y_stress_and_ablation_proof() -> dict:
+    """Load verified 5Y Out-of-Sample Stress Test & Mid-Month Stop-Loss Ablation benchmarks."""
+    sb_path = ROOT / "backtests" / "stress_benchmarks.json"
+    if not sb_path.exists():
+        return {"error": "stress_benchmarks.json not found"}
+    return json.loads(sb_path.read_text(encoding="utf-8"))
+
+
 TOOL_MAP = {
     "tool_portfolio_snapshot": tool_portfolio_snapshot,
     "tool_stock_deep_dive": tool_stock_deep_dive,
@@ -301,6 +377,10 @@ TOOL_MAP = {
     "tool_event_calendar_and_holidays": tool_event_calendar_and_holidays,
     "tool_daily_news_archive": tool_daily_news_archive,
     "tool_auto_immune_integrity": tool_auto_immune_integrity,
+    "tool_fpi150_scanner_and_rebalance_preview": tool_fpi150_scanner_and_rebalance_preview,
+    "tool_whatif_capital_and_hedge_allocator": tool_whatif_capital_and_hedge_allocator,
+    "tool_option_chain_uoa_and_pulse": tool_option_chain_uoa_and_pulse,
+    "tool_5y_stress_and_ablation_proof": tool_5y_stress_and_ablation_proof,
 }
 
 GEMINI_TOOL_DECLS = [
@@ -372,6 +452,36 @@ GEMINI_TOOL_DECLS = [
         "type": "function",
         "name": "tool_auto_immune_integrity",
         "description": "Run the 5 live mathematical integrity checks (NAV Conservation Law, Zero-NaN prices, 0% Naked symmetry, PCR bounds, NSE F&O master validation).",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "tool_fpi150_scanner_and_rebalance_preview",
+        "description": "Inspect live Top-12 FPI 150 momentum rankings and the upcoming Month-End Keep/Sell/Buy Rebalance Basket & exact quantities.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "tool_whatif_capital_and_hedge_allocator",
+        "description": "Simulate scaling new cash capital (slot rules from 1L to 1Cr) and multi-lot hedged NIFTY Option margin/credit with current FY 2026-27 tax/STT rates.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cash_add_inr": {"type": "number", "description": "Extra INR cash to add to Stock Cash pool (default 0)"},
+                "opt_lots": {"type": "integer", "description": "NIFTY hedged spread lots (default 1)"},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "tool_option_chain_uoa_and_pulse",
+        "description": "Check Unusual Options Activity (UOA) PCR/Walls across held F&O stocks and NIFTY Option Chain OI Pulse.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function",
+        "name": "tool_5y_stress_and_ablation_proof",
+        "description": "Get verified 5-year out-of-sample CAGR/Sharpe/MaxDD crisis benchmarks and Mid-Month SL vs EMA200 ablation audit results.",
         "parameters": {"type": "object", "properties": {}},
     },
 ]
@@ -576,6 +686,7 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
         "BRIEF", "SUMMARY", "STATUS", "ODDS", "QUANT", "CIO", "POSITIVE", "NEGATIVE", "NEUTRAL", "COPILOT",
         "LIVE", "OPEN", "CLOSE", "TRADE", "TRADES", "ACTIVE", "WEEKLY", "DAILY", "MONTHLY", "COMBINED", "DESK",
         "OPTIONS", "STOCKS", "SYSTEM", "AUTO", "IMMUNE", "BROKER", "TOKEN", "TODAY", "SCAN", "EVENTS", "EVENT",
+        "STRESS", "BACKTEST", "ABLATION", "SCANNER", "WHATIF", "ALLOCATE", "ALLOCATOR", "PULSE", "REBAL", "TOP",
     }
     raw_caps = re.findall(r"\b[A-Z][A-Z0-9&-]{2,14}\b", q)
     cand_syms = [t for t in raw_caps if t not in stop_w]
@@ -593,17 +704,19 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
         if re.search(rf"\b{re.escape(hs.lower())}\b", ql) and hs not in cand_syms:
             cand_syms.insert(0, hs)
 
-    if any(w in ql for w in ("tax", "stcg", "ltcg", "harvest", "march", "fy")):
+    if any(w in ql for w in ("tax", "stcg", "ltcg", "harvest", "march", "fy", "stt")):
         tx = tool_tax_lot_audit()
+        tcfg = tx.get("tax_config") or load_tax_charges_config()
         tools_used.append("tool_tax_lot_audit")
         lot_lines = "\n".join(
             f"- **{l['Symbol']}** ({l['Class']}, {l['Held_Days']}d): Net ₹{l['Unrealized_Net_INR']:+,.0f} -> **{l['Tax_Action']}**"
             for l in tx.get("lots", [])
         )
         sections.append(
-            f"### 🧾 Tax-Lot Harvester ({tx['fy_label']} · {tx['days_to_fy_end']}d left till Mar 31)\n"
-            f"- Realized STCG (20%): **₹{tx['realized_stcg_inr']:+,.2f}** · Realized LTCG (12.5%): **₹{tx['realized_ltcg_inr']:+,.2f}** (Exempt Left: **₹{tx['ltcg_exempt_rem_inr']:,.0f}**)\n"
-            f"- Tax-Loss Harvest Pool (Losses to offset 20% STCG): **₹{tx['harvest_loss_pool_inr']:,.2f}** (Max Tax Shield: **₹{tx['potential_stcg_shield_inr']:,.2f}**)\n"
+            f"### 🧾 Tax-Lot Harvester ({tx['fy_label']} · {tcfg['fy_regime']} · {tx['days_to_fy_end']}d left till Mar 31)\n"
+            f"- Active Rates: STCG **{tcfg['stcg_pct']:g}%** · LTCG **{tcfg['ltcg_pct']:g}%** above ₹{tcfg['ltcg_exempt_inr']:,.0f} · Option Sell STT **{tcfg['opt_stt_sell_pct']:g}%** (Finance Act 2026) · CNC STT **{tcfg['cnc_stt_pct']:g}%**\n"
+            f"- Realized STCG: **₹{tx['realized_stcg_inr']:+,.2f}** · Realized LTCG: **₹{tx['realized_ltcg_inr']:+,.2f}** (Exempt Left: **₹{tx['ltcg_exempt_rem_inr']:,.0f}**)\n"
+            f"- Tax-Loss Harvest Pool: **₹{tx['harvest_loss_pool_inr']:,.2f}** (Max Shield: **₹{tx['potential_stcg_shield_inr']:,.2f}**)\n"
             f"{lot_lines}"
         )
 
@@ -689,6 +802,65 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
             f"- Catalyst News: {n_txt}"
         )
 
+    if any(w in ql for w in ("top-12", "top 12", "scanner", "fpi", "rank", "rebalance basket", "preview", "keep", "sell")):
+        fp = tool_fpi150_scanner_and_rebalance_preview()
+        tools_used.append("tool_fpi150_scanner_and_rebalance_preview")
+        pv = fp.get("rebalance_preview") or {}
+        rk_lines = "\n".join(
+            f"- #{i + 1} **{r['Symbol']}** ({r['Industry']}): Close ₹{float(r.get('Close') or 0):,.2f} · Score `{float(r.get('Score') or 0):.2f}` ({r['Signal']})"
+            for i, r in enumerate((fp.get("top12_rankings") or [])[:8])
+        )
+        bk_lines = ", ".join(f"{b['Side']} {b['Symbol']} x{b['Est_Qty']}" for b in (pv.get("basket") or [])) or "Zero churn right now"
+        sections.append(
+            f"### 🔄 Top-12 FPI 150 Scanner & Next Rebalance Preview ({pv.get('regime', '--')})\n"
+            f"- Keep: `{', '.join(pv.get('keep') or []) or 'None'}` · Scheduled Orders: `{bk_lines}`\n"
+            f"{rk_lines}"
+        )
+
+    if any(w in ql for w in ("what-if", "what if", "whatif", "allocate", "add cash", "scale", "lots", "lakh", "crore")):
+        m_cash = re.search(r"(\d+(?:\.\d+)?)\s*(?:l|lac|lakh|lakhs)\b", ql)
+        add_c = float(m_cash.group(1)) * 100000.0 if m_cash else 200000.0
+        m_lots = re.search(r"(\d+)\s*lot", ql)
+        n_lots = int(m_lots.group(1)) if m_lots else 1
+        wi = tool_whatif_capital_and_hedge_allocator(cash_add_inr=add_c, opt_lots=n_lots)
+        tools_used.append("tool_whatif_capital_and_hedge_allocator")
+        sr = wi.get("stock_sizing_rule") or {}
+        txs = wi.get("active_tax_stt") or {}
+        sections.append(
+            f"### 🧮 What-If Capital & Option Hedge Scaler (+₹{add_c:,.0f} Cash · {n_lots} Lot(s))\n"
+            f"- Cash Tier **{sr.get('tier')}**: Projected ₹{wi['projected_cash_inr']:,.0f} -> **{sr.get('status')}** ({sr.get('advice')})\n"
+            f"- {n_lots}-Lot **{wi.get('option_strategy')}**: Credit `₹{wi['est_credit_inr']:+,.0f}` vs Max Risk `-₹{wi['est_max_loss_inr']:,.0f}` | Margin ₹{wi['est_margin_req_inr']:,.0f}\n"
+            f"- Active Tax Basis ({txs.get('fy')}): STCG `{txs.get('stcg_pct')}%` · LTCG `{txs.get('ltcg_pct')}%` · Option Sell STT `{txs.get('opt_stt_sell_pct')}%`"
+        )
+
+    if any(w in ql for w in ("uoa", "oi wall", "call wall", "put wall", "pulse", "option chain")):
+        uo = tool_option_chain_uoa_and_pulse()
+        tools_used.append("tool_option_chain_uoa_and_pulse")
+        u_lines = "\n".join(
+            f"- **{u['Symbol']}** (Lot {u['Lot']} · Exp {u['Expiry']} · PCR `{u['PCR']}`): **{u['Flow_Bias']}** — {u['Note']}"
+            for u in (uo.get("holdings_uoa") or [])[:6]
+        )
+        ow = uo.get("nifty_oi_walls") or {}
+        sections.append(
+            f"### 📡 Pre-News UOA & NIFTY OI Walls\n"
+            f"- NIFTY Put Support: `{ow.get('put_wall', '--')}` · Call Resistance: `{ow.get('call_wall', '--')}` · PCR: `{ow.get('pcr', '--')}` ({ow.get('source', 'Proxy')})\n"
+            f"{u_lines}"
+        )
+
+    if any(w in ql for w in ("stress", "5y", "ablation", "cagr", "drawdown", "sharpe", "backtest")):
+        sb = tool_5y_stress_and_ablation_proof()
+        tools_used.append("tool_5y_stress_and_ablation_proof")
+        f5 = sb.get("fpi_5y") or {}
+        ab_lines = "\n".join(
+            f"- **{a['rule']}**: CAGR `{a['cagr_pct']}%` · MaxDD `{a['max_dd_pct']}%` · Sharpe `{a['sharpe']}` -> *{a['verdict']}*"
+            for a in (sb.get("midmonth_ablation") or [])[:4]
+        )
+        sections.append(
+            f"### 📈 5Y Out-of-Sample Stress & Ablation Proof ({sb.get('period')})\n"
+            f"- FPI 150 Post-Tax: **`{f5.get('cagr_pct')}%` CAGR** | MaxDD `{f5.get('max_dd_pct')}%` | Sharpe `{f5.get('sharpe')}` | Calmar `{f5.get('calmar')}` (vs NIFTY `{f5.get('nifty_cagr_pct')}%`)\n"
+            f"{ab_lines}"
+        )
+
     if any(w in ql for w in ("compass", "market", "sentiment", "cnbc", "breadth")):
         mw = tool_market_compass_and_wire()
         tools_used.append("tool_market_compass_and_wire")
@@ -712,8 +884,8 @@ def _deterministic_jarvis(prompt: str) -> tuple[str, list[str], str]:
             f"{h_lines}",
         )
 
-    footer = "\n\n*Mode: 10-Tool Deterministic Quant CIO Brain (Optional Gemini / Groq key adds conversational synthesis). Analytical desk metrics only.*"
-    return "\n\n".join(sections) + footer, tools_used, "Quant CIO 10-Tool Engine (Zero-Key)"
+    footer = f"\n\n*Mode: {len(TOOL_MAP)}-Tool Deterministic Quant CIO Brain (Optional Gemini / Groq key adds conversational synthesis). Analytical desk metrics only.*"
+    return "\n\n".join(sections) + footer, tools_used, f"Quant CIO {len(TOOL_MAP)}-Tool Engine (Zero-Key)"
 
 
 def get_jarvis_capabilities() -> dict:
@@ -731,7 +903,7 @@ def get_jarvis_capabilities() -> dict:
 
 
 def ask_jarvis(prompt: str, history: list[dict] | None = None, session_api_key: str = "", provider_hint: str = "AUTO") -> dict:
-    """Ask Quant CIO with 10 live function-calling tools (Gemini -> Groq -> OpenAI -> 10-Tool Quant Engine)."""
+    """Ask Quant CIO with 14 live function-calling tools (Gemini -> Groq -> OpenAI -> Zero-Key Quant Engine)."""
     sec = get_runtime_secrets()
     hist = list(history or [])
     key_ovr = (session_api_key or "").strip()

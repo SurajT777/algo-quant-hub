@@ -11,6 +11,7 @@ Strategies tested across Bullish, Bearish, and Sideways Consolidation regimes:
   - Sideways (Consolidation / ADX < 20):                      Iron Condor
 """
 
+import json
 import math
 from pathlib import Path
 import sys
@@ -101,15 +102,31 @@ def compute_adx(df: pd.DataFrame, period: int = 14) -> np.ndarray:
     return dx.ewm(alpha=1 / period, adjust=False).mean().to_numpy()
 
 
+def _live_opt_rates() -> tuple[float, float, float, float, float]:
+    """Read Finance Act 2026 / Post-Budget editable Option STT & statutory rates safely."""
+    brok, stt_p, exch_p, stamp_p, slip_p = 20.0, 0.15, 0.03503, 0.003, 0.0075
+    cfg_p = ROOT / "backtests" / "tax_charges_config.json"
+    if cfg_p.exists():
+        try:
+            raw = json.loads(cfg_p.read_text(encoding="utf-8"))
+            brok = float(raw.get("opt_brok_per_leg", brok))
+            stt_p = float(raw.get("opt_stt_sell_pct", stt_p))
+            exch_p = float(raw.get("opt_exch_txn_pct", exch_p))
+            stamp_p = float(raw.get("opt_stamp_buy_pct", stamp_p))
+        except Exception:
+            pass
+    return brok, stt_p / 100.0, exch_p / 100.0, stamp_p / 100.0, slip_p
+
+
 def nse_option_leg_cost(premium_value: float, side: str, qty: int) -> float:
-    """Real Indian NSE Equity Options cost per executed leg."""
-    brok = 20.0
-    stt = premium_value * 0.001 if side == "sell" else 0.0          # 0.10% on Option Sell
-    exch = premium_value * 0.0003503                                 # NSE Options Txn 0.03503%
-    sebi = premium_value * 0.000001                                  # SEBI 0.0001%
-    stamp = premium_value * 0.00003 if side == "buy" else 0.0        # 0.003% on Buy
+    """Real Indian NSE Equity Options cost per executed leg (Finance Act 2026: 0.15% Sell STT)."""
+    brok, stt_r, exch_r, stamp_r, slip_r = _live_opt_rates()
+    stt = premium_value * stt_r if side == "sell" else 0.0
+    exch = premium_value * exch_r
+    sebi = premium_value * 0.000001
+    stamp = premium_value * stamp_r if side == "buy" else 0.0
     gst = 0.18 * (brok + exch + sebi)
-    slip = max(0.5 * qty, premium_value * 0.0075)                    # Realistic 0.75% or min ₹0.50/unit
+    slip = max(0.5 * qty, premium_value * slip_r)
     return brok + stt + exch + sebi + stamp + gst + slip
 
 

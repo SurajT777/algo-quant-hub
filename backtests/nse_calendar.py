@@ -67,7 +67,7 @@ def _load_calendar_data() -> dict:
                 return data
         except Exception:
             pass
-    return {"holidays": dict(DEFAULT_HOLIDAYS), "macro_events": [], "last_synced_ist": "builtin"}
+    return {"holidays": dict(DEFAULT_HOLIDAYS), "special_sessions": {}, "macro_events": [], "last_synced_ist": "builtin"}
 
 
 def sync_nse_holidays_from_live(timeout: float = 4.0) -> dict:
@@ -114,20 +114,29 @@ def get_nse_holidays() -> dict[str, str]:
     return dict(_load_calendar_data().get("holidays", DEFAULT_HOLIDAYS))
 
 
-def is_nse_trading_day(d: date, holidays: dict[str, str] | None = None) -> bool:
+def get_nse_special_sessions() -> dict[str, str]:
+    return dict(_load_calendar_data().get("special_sessions") or {})
+
+
+def is_nse_trading_day(d: date, holidays: dict[str, str] | None = None, special_sessions: dict[str, str] | None = None) -> bool:
+    d_str = d.strftime("%Y-%m-%d")
+    spec = special_sessions if special_sessions is not None else get_nse_special_sessions()
+    if d_str in spec:
+        return True
     if d.weekday() >= 5:
         return False
     hol = holidays if holidays is not None else get_nse_holidays()
-    return d.strftime("%Y-%m-%d") not in hol
+    return d_str not in hol
 
 
 def get_month_trading_days(year: int, month: int) -> list[date]:
     hol = get_nse_holidays()
+    spec = get_nse_special_sessions()
     cur = date(year, month, 1)
     nxt = date(year + (month // 12), (month % 12) + 1, 1)
     days = []
     while cur < nxt:
-        if is_nse_trading_day(cur, hol):
+        if is_nse_trading_day(cur, hol, spec):
             days.append(cur)
         cur += timedelta(days=1)
     return days

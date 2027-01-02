@@ -284,8 +284,9 @@ def main() -> None:
         else:
             print(f"4. Month-End Rebalance waiting for {reb_dt} >= 15:25 IST (Live Market Close Window).")
 
-    # 5. Automated Daily Closing Quant CIO Brief (15:35+ IST, once per trading day, zero manual clicks)
-    if is_nse_trading_day(ist_today()) and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 35)):
+    # 5. Automated Daily Closing Quant CIO Brief (15:35+ IST on Trading Days OR 15:35+ Weekend Risk & Mon Prep)
+    is_trd_today = is_nse_trading_day(ist_today())
+    if is_trd_today and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 35)):
         meta_cio = _load_meta()
         if str(meta_cio.get("cio_brief_date", "")) != today_str:
             try:
@@ -302,6 +303,23 @@ def main() -> None:
                         print(f"5. Closing Quant CIO Brief sent ({cio_res.get('engine')}).")
             except Exception as exc:
                 print(f"5. Closing Quant CIO Brief skipped: {type(exc).__name__}")
+    elif (not is_trd_today) and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 35)):
+        meta_wk = _load_meta()
+        if str(meta_wk.get("weekend_brief_date", "")) != today_str:
+            try:
+                from backtests.jarvis_brain import ask_jarvis
+                wk_res = ask_jarvis(
+                    "Market closed today: give concise Weekend News Risk Archive (negative hits), 45D Macro/Budget/Holiday Guard & active open positions prep."
+                )
+                wk_clean = str(wk_res.get("answer") or "").replace("**", "").replace("### ", "").strip()
+                if wk_clean:
+                    head_w = f"🗓️ Weekend Risk & Next-Session Prep ({today_str})\n"
+                    if _send_and_log("WEEKEND_NEWS_PREP", (head_w + wk_clean)[:3900]):
+                        meta_wk["weekend_brief_date"] = today_str
+                        _save_meta(meta_wk)
+                        print(f"5b. Weekend Prep Brief sent ({wk_res.get('engine')}).")
+            except Exception as exc:
+                print(f"5b. Weekend Prep Brief skipped: {type(exc).__name__}")
 
 
 if __name__ == "__main__":

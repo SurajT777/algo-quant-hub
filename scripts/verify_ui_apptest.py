@@ -143,12 +143,34 @@ def run_apptest_walkthrough() -> None:
         assert all("Quant CIO" not in o and "J.A.R.V.I.S." not in o for o in cli_nav_opts), f"Advisor Copilot leaked into {label}: {cli_nav_opts}"
 
 
+def check_workflows_yaml() -> list[str]:
+    """Validate all GitHub Actions workflow YAML files cleanly."""
+    import yaml
+
+    wf_errors: list[str] = []
+    wf_dir = ROOT / ".github" / "workflows"
+    if not wf_dir.exists():
+        return wf_errors
+    for yml_p in sorted(wf_dir.glob("*.yml")):
+        try:
+            yaml.safe_load(yml_p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            wf_errors.append(f"{yml_p.name}: YAML Error {exc}")
+    return wf_errors
+
+
 def main() -> int:
     errs = check_py311_compat()
     if errs:
         print("PY311_COMPAT_FAIL:", errs)
         return 1
     print("PY311_COMPAT_PASS")
+
+    wf_errs = check_workflows_yaml()
+    if wf_errs:
+        print("WORKFLOW_YAML_FAIL:", wf_errs)
+        return 1
+    print("WORKFLOW_YAML_PASS")
 
     py_files = [ROOT / "streamlit_app.py"] + sorted((ROOT / "backtests").glob("*.py"))
     for pf in py_files:

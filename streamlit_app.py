@@ -85,8 +85,10 @@ from backtests.institutional_suite import (
     load_client_baskets,
     load_daily_news_log,
     load_stress_benchmarks,
+    load_tax_charges_config,
     record_client_cashflow,
     save_client_basket_record,
+    save_tax_charges_config,
     simulate_client_capital,
 )
 from backtests.jarvis_brain import ask_jarvis, get_jarvis_capabilities
@@ -1340,10 +1342,10 @@ def _render_options_desk(pools: dict[str, float], theme: dict[str, str], is_clie
             '<li><strong style="color:var(--aq-text);">Panic Filter &amp; Stop-Loss:</strong> India VIX &ge; 22 par <strong>NO TRADE</strong>. Active trades me losers par <strong>1.6× Credit SL</strong>; winners expiry par ₹0 exit brok me settle.</li>'
             f'<li><strong style="color:var(--aq-text);">Live NSE Lots (`fo_mktlots.csv`):</strong> {lot_preview}</li></ul></div>'
             f'<div class="aq-card"><div class="aq-card-hd"><span>2. Today\'s Exact NSE F&amp;O Charges ({esc(op["symbol"])} · {len(op["legs"])} Legs Entry)</span><span class="pill pill-a">TOTAL: {inr(cb["total"])}</span></div>'
-            f'<div class="aq-watch-row"><span>Discount Brokerage (₹20 × {len(op["legs"])} legs)</span><strong>{inr(cb["brokerage"])}</strong></div>'
-            f'<div class="aq-watch-row"><span>STT (0.10% on Sell Option Premium)</span><strong>{inr(cb["stt"])}</strong></div>'
-            f'<div class="aq-watch-row"><span>NSE Exchange Txn (0.03503% on Buy+Sell Prem)</span><strong>{inr(cb["exchange_txn"])}</strong></div>'
-            f'<div class="aq-watch-row"><span>SEBI Turnover (0.0001%) + Stamp Duty (0.003% Buy)</span><strong>{inr(cb["sebi"] + cb["stamp"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>Discount Brokerage (₹{cb.get("brok_per_leg", 20.0):g} × {len(op["legs"])} legs)</span><strong>{inr(cb["brokerage"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>STT ({cb.get("stt_pct", 0.15):g}% on Sell Option Premium · Finance Act 2026)</span><strong>{inr(cb["stt"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>NSE Exchange Txn ({cb.get("exch_txn_pct", 0.03503):g}% on Buy+Sell Prem)</span><strong>{inr(cb["exchange_txn"])}</strong></div>'
+            f'<div class="aq-watch-row"><span>SEBI Turnover (0.0001%) + Stamp Duty ({cb.get("stamp_pct", 0.003):g}% Buy)</span><strong>{inr(cb["sebi"] + cb["stamp"])}</strong></div>'
             f'<div class="aq-watch-row"><span>18% GST (on Brokerage + Exchange + SEBI)</span><strong>{inr(cb["gst"])}</strong></div>'
             f'<div class="aq-watch-row"><span>Estimated Bid-Ask Spread / Slippage</span><strong>{inr(cb["slippage"])}</strong></div>'
             f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:8px;">Note: Worthless OTM expiry par <strong>₹0 exit brokerage</strong>; SL/early close par ₹20/closed leg + statutory lagta hai.</div>'
@@ -2472,23 +2474,24 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                         f'<td class="num">{lt["Est_Tax_Impact_INR"]:+,.2f}</td>'
                         f'<td><span class="pill {lt["Severity"]}">{esc(lt["Tax_Action"])}</span></td></tr>'
                     )
+                cfg_t = tx.get("tax_config") or load_tax_charges_config()
                 lot_tbl_body = "".join(lot_rows) or '<tr><td colspan="9" style="color:var(--aq-muted);text-align:center;">No open lots to harvest.</td></tr>'
                 render_html(
                     f'<div class="aq-kpi-grid" style="margin-top:8px;">'
                     f'<div class="aq-kpi"><div class="aq-kpi-lbl">{esc(tx["fy_label"])} Realized Gains ({tx["days_to_fy_end"]}d to Mar 31)</div>'
                     f'<div class="aq-kpi-val {st_cls}">₹{tx["realized_stcg_inr"]:+,.0f}</div>'
-                    f'<div class="aq-kpi-sub">STCG (20%) · Realized LTCG ₹{tx["realized_ltcg_inr"]:,.0f}</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">LTCG ₹1.25L 0% Exempt Left</div>'
+                    f'<div class="aq-kpi-sub">STCG ({cfg_t["stcg_pct"]:g}%) · Realized LTCG ₹{tx["realized_ltcg_inr"]:,.0f}</div></div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">LTCG ₹{float(cfg_t["ltcg_exempt_inr"])/100000.0:.2f}L 0% Exempt Left</div>'
                     f'<div class="aq-kpi-val pos">{inr(tx["ltcg_exempt_rem_inr"])}</div>'
-                    f'<div class="aq-kpi-sub">12.5% applies only above ₹1.25L/FY</div></div>'
+                    f'<div class="aq-kpi-sub">{cfg_t["ltcg_pct"]:g}% applies only above ₹{float(cfg_t["ltcg_exempt_inr"])/100000.0:.2f}L/FY</div></div>'
                     f'<div class="aq-kpi"><div class="aq-kpi-lbl">Unrealized MTM STCG Lots</div>'
                     f'<div class="aq-kpi-val {unr_st_cls}">₹{tx["unrealized_stcg_inr"]:+,.0f}</div>'
                     f'<div class="aq-kpi-sub">LTCG Unrealized ₹{tx["unrealized_ltcg_inr"]:+,.0f}</div></div>'
-                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">20% STCL Harvest Shield</div>'
+                    f'<div class="aq-kpi"><div class="aq-kpi-lbl">{cfg_t["stcg_pct"]:g}% STCL Harvest Shield</div>'
                     f'<div class="aq-kpi-val pos">{inr(tx["potential_stcg_shield_inr"])}</div>'
                     f'<div class="aq-kpi-sub">Loss Pool ₹{tx["harvest_loss_pool_inr"]:,.0f} · Est Tax {inr(tx["est_fy_tax_inr"])}</div></div>'
                     f'</div>'
-                    f'<div class="aq-tbl-wrap" style="margin:6px 0 14px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🧾 India FY Tax-Lot Harvester (20% STCG vs 12.5% LTCG)</span><span class="pill pill-g">BEFORE MARCH 31</span></div>'
+                    f'<div class="aq-tbl-wrap" style="margin:6px 0 14px;"><div class="aq-card-hd" style="padding:8px 6px 6px;"><span>🧾 India FY Tax-Lot Harvester ({cfg_t["stcg_pct"]:g}% STCG vs {cfg_t["ltcg_pct"]:g}% LTCG · {esc(cfg_t["fy_regime"])})</span><span class="pill pill-g">BEFORE MARCH 31</span></div>'
                     f'<table class="aq-tbl"><thead><tr><th>Symbol</th><th>Entry</th><th class="num">Qty</th><th class="num">Held</th><th>Tax Class</th><th class="num">To LTCG</th><th class="num">Net MTM ₹</th><th class="num">Tax Impact ₹</th><th>Harvester Action</th></tr></thead>'
                     f'<tbody>{lot_tbl_body}</tbody></table></div>'
                     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:8px;">'
@@ -2497,11 +2500,40 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                     '<li><strong style="color:var(--aq-text);">Universe:</strong> NIFTY INDIA FPI 150 + &ge; 252 trading days age.</li>'
                     '<li><strong style="color:var(--aq-text);">Regime:</strong> NIFTY 50 &gt; EMA(200), warna 100% Cash.</li>'
                     '<li><strong style="color:var(--aq-text);">Leading Sector + Rank:</strong> Sector &gt; EMA200 &amp; RS+, ranked by 126D Ret / 63D Vol (Max 2/sector).</li></ul></div>'
-                    '<div class="aq-card"><div class="aq-card-hd"><span>2. Exit &amp; Discount Broker Costing</span><span class="pill pill-a">EXIT</span></div>'
+                    '<div class="aq-card"><div class="aq-card-hd"><span>2. Exit &amp; Discount Broker Costing (Current Regime)</span><span class="pill pill-a">EXIT</span></div>'
                     '<ul style="padding-left:18px;font-size:12.5px;line-height:1.75;color:var(--aq-muted);">'
-                    '<li><strong style="color:var(--aq-text);">Cost Model:</strong> ₹0 Brokerage (CNC) + 0.10% STT B/S + 0.015% Stamp (Buy) + NSE/SEBI/18% GST + 3 bps/leg slippage (28.22 bps RT) + <strong>₹15.93 CDSL DP</strong> per SELL (~34.6 bps on ₹25k).</li>'
-                    '<li><strong style="color:var(--aq-text);">5Y Stress Proof:</strong> +34.88% Post-Tax CAGR (incl. 20% STCG), MaxDD -14.70%, Sharpe 1.70.</li></ul></div></div>'
+                    f'<li><strong style="color:var(--aq-text);">CNC Cash:</strong> ₹0 Brokerage + {cfg_t["cnc_stt_pct"]:g}% STT B/S + {cfg_t["cnc_stamp_buy_pct"]:g}% Stamp (Buy) + NSE/SEBI/18% GST + 3 bps slip + <strong>₹{cfg_t["cdsl_dp_inr"]:g} CDSL DP</strong>/SELL.</li>'
+                    f'<li><strong style="color:var(--aq-text);">Options (Finance Act 2026):</strong> ₹{cfg_t["opt_brok_per_leg"]:g}/leg + <strong>{cfg_t["opt_stt_sell_pct"]:g}% Option Sell STT</strong> + {cfg_t["opt_exch_txn_pct"]:g}% NSE Txn · Post-Tax 5Y Proof: +34.88% CAGR.</li></ul></div></div>'
                 )
+                if not is_client:
+                    with st.expander("⚖️ Budget 2027-28 Ready: Edit STCG / LTCG / STT Rates (Instant Recalculation)", expanded=False):
+                        bc1, bc2, bc3, bc4 = st.columns(4, gap="small")
+                        with bc1:
+                            b_stcg = st.number_input("STCG Rate %", min_value=0.0, max_value=50.0, step=0.5, value=float(cfg_t["stcg_pct"]), key="b_cfg_stcg")
+                        with bc2:
+                            b_ltcg = st.number_input("LTCG Rate %", min_value=0.0, max_value=50.0, step=0.5, value=float(cfg_t["ltcg_pct"]), key="b_cfg_ltcg")
+                        with bc3:
+                            b_ex = st.number_input("LTCG Exempt ₹", min_value=0.0, max_value=1000000.0, step=25000.0, value=float(cfg_t["ltcg_exempt_inr"]), key="b_cfg_ex")
+                        with bc4:
+                            b_ostt = st.number_input("Option Sell STT %", min_value=0.0, max_value=2.0, step=0.01, value=float(cfg_t["opt_stt_sell_pct"]), key="b_cfg_ostt")
+                        bc5, bc6, bc7 = st.columns([1.0, 1.8, 1.2], gap="small")
+                        with bc5:
+                            b_cstt = st.number_input("CNC Delivery STT %", min_value=0.0, max_value=2.0, step=0.01, value=float(cfg_t["cnc_stt_pct"]), key="b_cfg_cstt")
+                        with bc6:
+                            b_fyr = st.text_input("Active Regime Label", value=str(cfg_t["fy_regime"]), key="b_cfg_fyr")
+                        with bc7:
+                            st.write("")
+                            if st.button("💾 Save Budget Tax & STT", key="btn_save_budget_tax", use_container_width=True):
+                                res_txs = save_tax_charges_config({
+                                    "fy_regime": b_fyr.strip() or "Custom Budget Override",
+                                    "stcg_pct": float(b_stcg),
+                                    "ltcg_pct": float(b_ltcg),
+                                    "ltcg_exempt_inr": float(b_ex),
+                                    "opt_stt_sell_pct": float(b_ostt),
+                                    "cnc_stt_pct": float(b_cstt),
+                                })
+                                st.success(f"Saved live tax/STT config: {res_txs['status']}")
+                                st.rerun()
 
         elif a_idx == 2:  # Options (0% Naked)
             _render_options_desk(pools, theme, is_client=is_client)
@@ -2553,6 +2585,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
     elif p_idx == 4:
         render_html('<div class="aq-card" style="margin-bottom:12px;"><div class="aq-card-hd"><span>Money &amp; Ledger Division — Stocks (Cash) vs Options (Hedged)</span><span class="pill pill-g">2 SEPARATE LEDGERS · ZERO MIXING</span></div><div style="font-size:12.2px;color:var(--aq-muted);">Dono strategies ke funds aur ledgers bilkul alag track hote hain: left side sirf Cash Stocks FPI 150 ka hisaab hai, right side sirf Hedged Options ka.</div></div>')
 
+        tc_m = load_tax_charges_config()
         col_cash, col_opt = st.columns(2, gap="medium")
 
         with col_cash:
@@ -2567,7 +2600,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 f'<div class="aq-watch-row"><span>Unrealized + Realized P&amp;L</span><strong class="{"pos" if (nav_pnl+realized_stk)>=0 else "neg"}">{nav_pnl+realized_stk:+,.2f}</strong></div>'
                 f'<div class="aq-watch-row"><span>CNC Charges Paid</span><strong>{inr(tot_cost)}</strong></div>'
                 f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:10px;line-height:1.6;">'
-                f'<strong>Costing:</strong> ₹0 Brokerage · 0.10% STT B/S · 0.015% Stamp (Buy) · NSE/SEBI/18% GST · 3 bps/leg slippage · <strong>₹15.93 CDSL DP</strong> per SELL (+ 20% STCG).'
+                f'<strong>Costing ({esc(tc_m["fy_regime"])}):</strong> ₹0 Brokerage · {tc_m["cnc_stt_pct"]:g}% STT B/S · {tc_m["cnc_stamp_buy_pct"]:g}% Stamp · NSE/SEBI/18% GST · 3 bps slip · <strong>₹{tc_m["cdsl_dp_inr"]:g} CDSL DP</strong> (+ {tc_m["stcg_pct"]:g}% STCG).'
                 f'</div></div>'
             )
 
@@ -2585,7 +2618,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 f'<div class="aq-watch-row"><span>Options Realized P&amp;L</span><strong class="{"pos" if opt_realized>=0 else "neg"}">{opt_realized:+,.2f}</strong></div>'
                 f'<div class="aq-watch-row"><span>Ledger File</span><strong>option_paper_ledger.csv</strong></div>'
                 f'<div style="font-size:11.5px;color:var(--aq-muted);margin-top:10px;line-height:1.6;">'
-                f'<strong>Costing:</strong> ₹20/leg brokerage · 0.10% STT sell premium · 0.03503% NSE Txn · 0.003% Stamp (Buy) · 18% GST + slippage. Zero exit brokerage on OTM expiry.'
+                f'<strong>Costing ({esc(tc_m["fy_regime"])}):</strong> ₹{tc_m["opt_brok_per_leg"]:g}/leg brokerage · <strong>{tc_m["opt_stt_sell_pct"]:g}% STT sell prem</strong> · {tc_m["opt_exch_txn_pct"]:g}% NSE Txn · {tc_m["opt_stamp_buy_pct"]:g}% Stamp · 18% GST + slippage.'
                 f'</div></div>'
             )
 
@@ -2630,7 +2663,7 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
                 f"Configured Secrets -> Gemini: {'YES ✅' if caps['gemini'] else 'NO'} · "
                 f"Groq: {'YES ✅' if caps['groq'] else 'NO'} · "
                 f"OpenAI: {'YES ✅' if caps['openai'] else 'NO'} · "
-                "Zero-Key mode mein bhi 10 live deterministic quant tools active hain."
+                f"Zero-Key mode mein bhi {caps['tool_count']} live deterministic quant tools active hain."
             )
 
         if "jarvis_msgs" not in st.session_state:
@@ -2639,15 +2672,17 @@ def render_dashboard_body(theme_choice: str, is_client: bool = False, is_neutral
         q_prompts = [
             ("📊 Combined Desk Brief", "Give combined desk brief (Cash NAV + Options Pool + Alpha vs NIFTY + next rebalance)."),
             ("⚠️ Shock & 45D Events", "Scan all open holdings for mid-month shocks, RVOL spikes, upcoming Budget/Fed/RBI events & Q3 results."),
-            ("🛡️ Active Options & Odds", "Check active open option trade MTM, SL trigger, and 10,000-session Time Machine odds."),
-            ("🧾 Tax Harvester (Mar 31)", "Audit STCG 20% vs LTCG 12.5% tax lots before March 31 and show tax-loss shield."),
+            ("🛡️ Active Options & UOA", "Check active open option trade MTM, Time Machine odds, and holdings UOA Option Chain pulse."),
+            ("🔄 Top-12 & Rebal Basket", "Show Top-12 FPI 150 scanner rankings and exact Month-End Keep/Sell/Buy rebalance basket."),
+            ("🧾 Budget Tax & Harvester", "Audit live FY STCG/LTCG tax lots, Finance Act 2026 0.15% option STT, and March 31 harvest shield."),
+            ("🧮 What-If & 5Y Stress", "Simulate adding 5 lakh cash & 2 option lots and summarize 5Y OOS stress benchmarks + ablation."),
             ("📰 Today's Risk News Log", "Show negative and high-impact headlines from today's verified news archive."),
             ("🩺 Auto-Immune Integrity", "Run Auto-Immune 5-check mathematical integrity audit across Cash and Options."),
         ]
-        q_cols = st.columns(3, gap="small")
+        q_cols = st.columns(4, gap="small")
         pending_q = ""
         for idx_q, (btn_lbl, q_txt) in enumerate(q_prompts):
-            with q_cols[idx_q % 3]:
+            with q_cols[idx_q % 4]:
                 if st.button(btn_lbl, key=f"btn_jarvis_q_{idx_q}", use_container_width=True):
                     pending_q = q_txt
 
